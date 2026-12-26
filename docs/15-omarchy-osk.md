@@ -66,3 +66,10 @@
 
 - **Wayland 诊断提示**：根因是 `~/.bash_profile` 里手动导出的 `GTK_IM_MODULE=fcitx5`（Wayland 下 GTK 走 text-input-v3 + fcitx5 waylandim，不需要 IM 模块，设置后 fcitx5 会弹“Wayland 诊断”推荐取消）。已更新 `files/dotfiles/bash_profile`：去掉 `GTK_IM_MODULE`，QT/SDL 改为 Omarchy 默认 `fcitx`，保留 XMODIFIERS/INPUT_METHOD；当前会话用 `systemctl --user unset-environment GTK_IM_MODULE` + 以无 GTK_IM_MODULE 环境重启 fcitx5 生效。
 - **应用菜单图标**：所有 Omarchy 主题的 `icons.theme` 都是 `Yaru-*`（如 matte-black→Yaru-red），但手机只装了 Adwaita/hicolor，没装 `yaru-icon-theme`（omarchy 仓库包，43 MiB 下载），导致菜单/dock 图标缺失去回退。已安装 `yaru-icon-theme` 并随 `pacman -Syu` 更新系统。
+
+## 7. 应用菜单图标、dock 与 foot 验证（2026-12-26 晚）
+
+- **应用菜单图标**：安装 `yaru-icon-theme 27.04.0-3`（omarchy 仓库，43 MiB）后 `/usr/share/icons` 出现 `Yaru / Yaru-blue / Yaru-red / Yaru-purple / Yaru-sage / ...`，所有 Omarchy 主题的 `icons.theme`（如 matte-black→Yaru-red）都能解析，菜单图标不再回退为空白/通用图标。
+- **dock / 多余 Web 应用**：`~/.local/share/applications` 里的 Web App 快捷方式（Basecamp/Discord/Google */HEY/WhatsApp/X/YouTube/Zoom）依赖 Chromium，其图标名（basecamp/hey/whatsapp/x/youtube/zoom）在图标主题里并不存在且 chromium 未安装；已移到 `/home/osborn/backup-webapps/` 备份。`shell.json` 的 `dock.pinned` 改为已安装应用 `["org.gnome.Nautilus","firefox","foot","org.gnome.Loupe","org.gnome.Papers","org.gnome.Calculator"]`，重启 shell 后应用菜单根菜单截图正常（`menu_icons.png`）。
+- **系统更新**：`pacman -Qu` 已无待升级包；`OMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu --noconfirm yaru-icon-theme` 完成刷新，系统为最新。
+- **foot 打字回显**：清理环境并用不含 GTK_IM_MODULE 的会话启动 fcitx5 后重新验证：foot 中键盘英文模式直接回显、拼音模式显示内联预编辑与候选条、空格提交中文（截图 `echo_py1.png / echo_py2.png`，提交后文本为“as你哈珀”）。之前异常来自混用 GTK_IM_MODULE 与 fcitx5 waylandim 的旧环境，移除后正常。
