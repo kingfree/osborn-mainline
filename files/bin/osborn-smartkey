@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Osborn Smart key (left-side Smartisan "Capsule" button, evdev code 0x2fe).
 
-Short press  : toggle the wvkbd on-screen keyboard (SIGRTMIN).
+Short press  : toggle the omarchy-osk on-screen keyboard (SIGRTMIN via omarchy-oskd).
 Long press   : toggle fcitx5 between pinyin and keyboard-us (>= 0.7 s).
 
 Runs as a system service (root) because it reads /dev/input/event* for the
@@ -17,7 +17,7 @@ import time
 CODE = 0x2fe
 LONG_PRESS = 0.7
 USER = "osborn"
-WVKBD_CMD = "/usr/local/bin/wvkbd-mobintl -H 210 --margin-bottom 54"
+OSK_CMD = "cd /home/osborn && setsid /usr/local/bin/omarchy-osk >/dev/null 2>&1 < /dev/null &"
 
 ENV = {
     "HOME": "/home/osborn",
@@ -57,14 +57,16 @@ def as_osborn(cmd):
 
 
 def toggle_keyboard():
+    # omarchy-osk-toggle does the same: SIGRTMIN to a running omarchy-oskd
+    # toggles visibility, otherwise start the keyboard on screen.
     cmd = (
-        "if pgrep -x wvkbd-mobintl >/dev/null; then "
-        "pkill -RTMIN -x wvkbd-mobintl; "
-        "else cd /home/osborn && setsid " + WVKBD_CMD + " >/dev/null 2>&1 < /dev/null & "
+        "if pgrep -x omarchy-oskd >/dev/null; then "
+        "pkill -RTMIN -x omarchy-oskd; "
+        "else " + OSK_CMD + " "
         "fi"
     )
     as_osborn(cmd)
-    log("short press -> toggle wvkbd")
+    log("short press -> toggle omarchy-osk")
 
 
 def toggle_ime():

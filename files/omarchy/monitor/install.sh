@@ -14,6 +14,7 @@ install -m 644 "$HERE/Panel.qml" /usr/share/omarchy/shell/plugins/panels/monitor
 install -m 755 "$HERE/omarchy-monitor-state" /usr/bin/omarchy-monitor-state
 install -m 644 "$HERE/shell-en.json" /usr/share/omarchy/default/i18n/en/shell.json
 install -m 644 "$HERE/shell-zh.json" /usr/share/omarchy/default/i18n/zh-CN/shell.json
+install -m 755 "$HERE/omarchy-hyprland-monitor-scaling" /usr/bin/omarchy-hyprland-monitor-scaling
 install -m 755 "$HERE/../../bin/osborn-rotate" /usr/local/bin/osborn-rotate
 echo "installed. restart the shell as osborn:"
 echo "  runuser -u osborn -- env HOME=/home/osborn XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus omarchy-restart-shell"

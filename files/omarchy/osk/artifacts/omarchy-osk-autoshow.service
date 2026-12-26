@@ -1,0 +1,13 @@
+[Unit]
+Description=omarchy-osk auto-show daemon (fcitx5 VirtualKeyboard DBus frontend)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/omarchy-osk-autoshow
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

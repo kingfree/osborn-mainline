@@ -48,3 +48,8 @@ runuser -u osborn -- env HOME=/home/osborn XDG_RUNTIME_DIR=/run/user/1001 \
 ## 陀螺仪自动旋转
 
 调研见 `research/gyro-autorotate-research.md`（结论：传感器走 ADSP/SSC，主线驱动 `qcom_sns_reg`/`qcom_smgr*` 已齐，只缺 `sns.reg` 注册表固件，可从手机 persist 分区 `/dev/mmcblk1p35` 的 `/sensors/sns.reg` 用 debugfs 只读提取；装 `iio-sensor-proxy` 后由守护 `files/bin/osborn-autorotate` 读加速度计方向并调 `osborn-rotate`，带稳定窗口/手动让位/自动回退；目前仅调研与准备代码，未在手机启用）。
+
+## 相关
+
+- 缩放 (1x/2x/...) 时保持旋转与触屏同步：见 `docs/15-omarchy-osk.md` 第 3 节（修补 `omarchy-hyprland-monitor-scaling`）。
+- 触屏点击涟漪反馈：见 `docs/15-omarchy-osk.md` 第 2 节（`osborn-touch` + `osborn-touchd`）。

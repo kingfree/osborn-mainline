@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""osborn-touchd: stream touchscreen taps as "X Y" logical coordinates.
+
+Spawned by the osborn-touch Quickshell overlay (shell.qml), which reads this
+process's stdout line by line and draws a ripple at each tap.
+
+Reads the touchscreen evdev device(s) directly (raw multitouch coordinates),
+applies the same libinput calibration as Hyprland's input:touchdevice:transform
+(kept in sync with the output rotation by osborn-rotate), and prints the
+logical coordinates of the focused monitor in the format: X Y
+"""
+import argparse
+import fcntl
+import glob
+import json
+import os
+import select
+import struct
+import subprocess
+import sys
+import time
+
+EV_SYN = 0
+EV_ABS = 3
+ABS_MT_SLOT = 0x2f
+ABS_MT_POSITION_X = 0x35
+ABS_MT_POSITION_Y = 0x36
+ABS_MT_TRACKING_ID = 0x39
+SYN_REPORT = 0
+
+EVENT_FMT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FMT)
+
+DEFAULT_DEVICES = ("Synaptics OSBORN", "osborn-test-touch")
+CONFIG_DIR = os.path.expanduser("~/.local/share/osborn-touch")
+
+
+def log(msg):
+    sys.stderr.write("osborn-touchd: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def abs_range(fd, code, fallback):
+    buf = bytearray(24)
+    # EVIOCGABS(code) = _IOR('E', 0x40 + code, struct input_absinfo)
+    req = 0x80184540 + code
+    try:
+        fcntl.ioctl(fd, req, buf, True)
+        _val, mn, mx, _fuzz, _flat, _res = struct.unpack("6i", buf)
+        if mx > mn:
+            return mn, mx
+    except OSError:
+        pass
+    return fallback
+
+
+class HyprState:
+    """Cached focused-monitor geometry: scale / transform / logical size."""
+
+    def __init__(self, ttl=1.0):
+        self.ttl = ttl
+        self.at = 0.0
+        self.info = None
+
+    def get(self):
+        now = time.monotonic()
+        if self.info is not None and now - self.at < self.ttl:
+            return self.info
+        try:
+            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
+                                 timeout=1.0, text=True).stdout
+            mons = json.loads(out)
+            mon = next((m for m in mons if m.get("focused")), mons[0] if mons else None)
+            if mon is not None:
+                scale = float(mon.get("scale") or 1.0)
+                w = float(mon.get("width") or 1080) / scale
+                h = float(mon.get("height") or 2160) / scale
+                transform = int(mon.get("transform") or 0) & 3
+                if transform in (1, 3):
+                    w, h = h, w
+                self.info = (w, h, transform)
+                self.at = now
+        except Exception:
+            pass
+        return self.info
+
+
+def logical_coords(rx, ry, rmin_x, rmax_x, rmin_y, rmax_y, state):
+    st = state.get()
+    if st is None:
+        return None
+    lw, lh, transform = st
+    nx = (rx - rmin_x) / float(rmax_x - rmin_x)
+    ny = (ry - rmin_y) / float(rmax_y - rmin_y)
+    nx = min(1.0, max(0.0, nx))
+    ny = min(1.0, max(0.0, ny))
+    # Inverse of the output rotation = libinput matrix Hyprland applies for
+    # input:touchdevice:transform = (4 - transform) % 4 (see InputManager.hpp).
+    tt = (4 - transform) % 4
+    if tt == 0:
+        ox, oy = nx, ny
+    elif tt == 1:
+        ox, oy = 1.0 - ny, nx
+    elif tt == 2:
+        ox, oy = 1.0 - nx, 1.0 - ny
+    else:
+        ox, oy = ny, 1.0 - nx
+    lx = min(lw - 1.0, max(0.0, ox * lw))
+    ly = min(lh - 1.0, max(0.0, oy * lh))
+    return int(round(lx)), int(round(ly))
+
+
+class Device:
+    def __init__(self, path):
+        self.path = path
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self.min_x, self.max_x = abs_range(self.fd, ABS_MT_POSITION_X, (0, 1079))
+        self.min_y, self.max_y = abs_range(self.fd, ABS_MT_POSITION_Y, (0, 2159))
+        self.slot = 0
+        self.x = {}
+        self.y = {}
+        self.pending = set()
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+    def feed(self, data, on_tap, state):
+        n = len(data) // EVENT_SIZE
+        for i in range(n):
+            _s, _us, typ, code, val = struct.unpack_from(EVENT_FMT, data, i * EVENT_SIZE)
+            if typ == EV_ABS:
+                if code == ABS_MT_SLOT:
+                    self.slot = val
+                elif code == ABS_MT_TRACKING_ID:
+                    if val >= 0:
+                        self.pending.add(self.slot)
+                    else:
+                        self.pending.discard(self.slot)
+                elif code == ABS_MT_POSITION_X:
+                    self.x[self.slot] = val
+                elif code == ABS_MT_POSITION_Y:
+                    self.y[self.slot] = val
+            elif typ == EV_SYN and code == SYN_REPORT:
+                if not self.pending:
+                    continue
+                slots = list(self.pending)
+                self.pending.clear()
+                for slot in slots:
+                    if slot not in self.x or slot not in self.y:
+                        continue
+                    pos = logical_coords(self.x[slot], self.y[slot], self.min_x, self.max_x,
+                                         self.min_y, self.max_y, state)
+                    if pos is not None:
+                        on_tap(pos[0], pos[1])
+
+
+def device_name(path):
+    ev = os.path.basename(path)
+    try:
+        with open("/sys/class/input/%s/device/name" % ev) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def scan(names, open_devs):
+    for path in sorted(glob.glob("/sys/class/input/event*")):
+        path = "/dev/input/" + os.path.basename(path)
+        if path in open_devs:
+            continue
+        if device_name(path) in names:
+            try:
+                dev = Device(path)
+            except OSError:
+                continue
+            open_devs[path] = dev
+            log("watching %s (%s) x=%d..%d y=%d..%d" % (path, device_name(path),
+                dev.min_x, dev.max_x, dev.min_y, dev.max_y))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--device-name", action="append", dest="names")
+    ap.add_argument("--stream", action="store_true", help="print taps as 'X Y' lines (default)")
+    ap.add_argument("--config-dir", default=CONFIG_DIR, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    names = set(args.names or DEFAULT_DEVICES)
+    state = HyprState()
+    last = [0.0]
+
+    def on_tap(x, y):
+        now = time.monotonic()
+        if now - last[0] < 0.03:  # coalesce duplicate slots in one frame
+            return
+        last[0] = now
+        if os.environ.get("OSBORN_TOUCH_DEBUG"):
+            log("tap logical %d,%d" % (x, y))
+        print("%d %d" % (x, y), flush=True)
+
+    open_devs = {}
+    next_scan = 0.0
+    while True:
+        now = time.monotonic()
+        if now >= next_scan:
+            scan(names, open_devs)
+            next_scan = now + 0.5
+        if not open_devs:
+            time.sleep(0.25)
+            continue
+        try:
+            ready, _, _ = select.select([d.fd for d in open_devs.values()], [], [], 0.5)
+        except (OSError, ValueError):
+            ready = []
+        for fd in ready:
+            dev = next((d for d in open_devs.values() if d.fd == fd), None)
+            if dev is None:
+                continue
+            try:
+                while True:
+                    try:
+                        data = os.read(fd, EVENT_SIZE * 64)
+                    except BlockingIOError:
+                        break
+                    if not data:
+                        break
+                    dev.feed(data, on_tap, state)
+            except OSError:
+                open_devs.pop(dev.path, None)
+                dev.close()
+        # Drop devices that disappeared (e.g. test uinput devices).
+        for path, dev in list(open_devs.items()):
+            if not os.path.exists(path):
+                open_devs.pop(path, None)
+                dev.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

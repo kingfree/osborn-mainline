@@ -35,13 +35,20 @@ lines = [l for l in s.split(nl)
          and not l.startswith("-- osborn-rotate: rotate touchscreen input")]
 done = False
 for i, line in enumerate(lines):
+    if not line.startswith("hl.monitor("):
+        continue
+    # Update every active rule that can apply to the internal panel: the
+    # catch-all ("") and a specific DSI-1 rule written by monitor scaling.
+    if not re.search(r'output\s*=\s*"(|DSI-1)"', line):
+        continue
     m = re.match(r'^(hl\.monitor\(\{\s*)(.*?)(\s*\})', line)
-    if line.startswith("hl.monitor(") and 'output = ""' in line and m:
-        body = re.sub(r",\s*transform\s*=\s*-?[0-9]+", "", m.group(2)).rstrip().rstrip(",")
-        lines[i] = m.group(1) + body + (", transform = %d })" % t if t else " })")
-        done = True
+    if not m:
+        continue
+    body = re.sub(r",\s*transform\s*=\s*-?[0-9]+", "", m.group(2)).rstrip().rstrip(",")
+    lines[i] = m.group(1) + body + (", transform = %d })" % t if t else " })")
+    done = True
 if not done:
-    sys.exit("monitor line not found in " + path)
+    sys.exit("monitor rule not found in " + path)
 # Touchscreen calibration: libinput applies its matrix before Hyprland maps
 # normalized touch coords to the (rotated) logical monitor, so the input
 # transform must be the inverse of the output transform: (4 - t) % 4.
@@ -55,6 +62,13 @@ open(path, "w", encoding="utf-8").write(nl.join(lines))
 PY
 
 
+
 chown osborn:osborn "$F" 2>/dev/null || true
 R env HYPRLAND_INSTANCE_SIGNATURE="$(hsig)" hyprctl reload >/dev/null 2>&1 || true
+sleep 0.4
+# omarchy-osk computes its portrait/landscape height at launch; restart it so
+# it re-reads the new output geometry while keeping its visibility.
+if pgrep -x omarchy-oskd >/dev/null 2>&1; then
+  R env HYPRLAND_INSTANCE_SIGNATURE="$(hsig)" /usr/local/bin/omarchy-osk-restart >/dev/null 2>&1 || true
+fi
 echo "osborn-rotate: $action -> transform=$t"

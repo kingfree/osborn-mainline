@@ -1,5 +1,7 @@
 # 12 · 屏幕键盘 wvkbd + fcitx5 触屏拼音 + 左侧「胶囊键」快捷键
 
+> **已更新（2026-12-26）**：wvkbd 已停用，屏幕键盘改为 aarch64 移植的 omarchy-osk，左侧胶囊键快捷键已交给 omarchy-osk；本文档保留作 wvkbd 阶段记录与回退参考，当前方案见 `docs/15-omarchy-osk.md`。
+
 > 对应「方案 B」：解决 OmaMobile/squeekboard 的两个核心痛点——**触屏打拼音没有候选**，以及 **6 寸屏太局促**；同时把手机左侧多余的 Smartisan 胶囊键变成键盘/输入法快捷键，并把 wvkbd 改成适合「日常小电脑」使用的桌面键盘（Super/Alt/Fn 键、空格拖动、旋转键）。
 
 ## 结果（真机验证）

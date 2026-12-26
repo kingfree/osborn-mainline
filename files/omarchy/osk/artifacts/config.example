@@ -1,0 +1,14 @@
+# omarchy-osk config for Smartisan Nut Pro 2 (osborn, 540x1080 @ 2x logical)
+# (no inline comments after values: the auto-show daemon reads this file as key=value)
+
+# English swipe + suggestions; Chinese via fcitx5 pinyin
+OSK_LANGS="en"
+# portrait: share of logical height (1080 -> ~367 px)
+OSK_HEIGHT_RATIO="0.34"
+# landscape: share of logical height (540 -> 270 px)
+OSK_LANDSCAPE_HEIGHT_RATIO="0.50"
+# no Type Cover here: always auto-show on text focus
+OSK_AUTOSHOW="always"
+OSK_COVER_NAME="Type Cover Keyboard"
+# unset OSK_XKB: read Hyprland input:kb_layout (us on this phone)
+# OSK_DATA="/opt/omarchy-osk/data"
