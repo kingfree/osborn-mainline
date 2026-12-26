@@ -1,0 +1,12 @@
+[Unit]
+Description=pstore pmsg heartbeat
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/pmsg-heartbeat.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

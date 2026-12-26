@@ -29,3 +29,15 @@
 8. **squeekboard/fcitx5**：见 `docs/05` 的输入法槽冲突；不要同时指望 squeekboard 触屏拼音。
 9. **DTS 改动**：`gpio-reserved-ranges = <0 4>,<8 4>`、`memory` 节点名、`ramoops`、`reboot-mode@65c` 是能启动的前提。
 10. **`wlanmdsp`**：不要换成 linux‑firmware 的新版（`WLAN.HL.2.0` 与老 modem 不兼容，不起 wlfw），保持原厂 c2‑00350 + 自制 board‑2 + 改好的 firmware‑5。
+
+## 2026-12-27：硬卡死专项（P0/E1/P2 实测）
+
+详见 `research/kernel-hang-fix-results.md`。要点：
+
+- **P0 cmdline 已生效**（`console=tty0 console=ttyGS0,115200 loglevel=7 keep_bootcon nokaslr irqchip.gicv3_pseudo_nmi=1 nmi_watchdog=panic softlockup_panic=1 panic=10 oops=panic`）：GICv3 Pseudo-NMI 启用、`nmi_watchdog=1`、`Hard watchdog permanently disabled` 消失；panic 后 10 s 自动重启有效。
+- **ABL 会在 cmdline 末尾追加 `loglevel=0`**，所以必须用 `/etc/sysctl.d/90-hang.conf` 写 `kernel.printk = 7 4 1 7` 才能在 `ttyGS0`(COM5) 看到 live 内核日志（否则 console_loglevel=0，连 panic 也不打印）。
+- **ramoops/pstore 不跨重启**（受控 sysrq panic 后仍为空，DDR 被 ABL 初始化清掉）；`ttyGS0` console 的 `gs_console_write()` 只 `schedule_work`，panic 时不会输出。要抓 panic 栈必须用 netconsole（wlan0，UDP）或 pstore_blk 等同步通道。
+- **E1（DTB 删除 `supports-cqe;`）单独不够**：CQE 确实关闭（无 CQHCI/CQE init/Command Queue Engine，保留 HS400 Enhanced Strobe/192 MHz），但 `dd if=/dev/zero of=/var/tmp/.iotest2.bin bs=1M count=1024 conv=fsync`（缓冲写 1 GiB + fsync）仍稳定触发整机 panic 重启；直读 2G / 缓冲读 4G / 直写 2G+fsync 都不触发。
+- **改内核 config 必须同批替换全量模块**：`CONFIG_DETECT_HUNG_TASK=y` 会自动打开 `DETECT_HUNG_TASK_BLOCKER=y`（改 `struct rw_semaphore/semaphore/task_struct` 布局），`CONFIG_NETCONSOLE` → `NET_POLL_CONTROLLER=y`（改 `struct net_device_ops`），`NETCONSOLE_DYNAMIC` → `PRINTK_EXECUTION_CTX=y`（改 `struct console`）。无 `CONFIG_MODVERSIONS` 时旧模块 vermagic 仍匹配但结构体错位，osborn 上表现为开机 12.6 s `osborn-wifi-init` 启动 mpss 时 `NULL pointer dereference at 0x180` → panic 重启循环。开 `DETECT_HUNG_TASK` 时显式 `--disable DETECT_HUNG_TASK_BLOCKER`，并把 `modules_install` 整树替换到 `/lib/modules/7.4.0-sdm660`。
+- **进 EDL 是这类启动循环的唯一恢复路径**（SSH 来不及出 banner）：EDL 工程线（D+↔GND 上电短接）→ 9008 → `edl_rescue.sh`（Sahara 上传 loader + `fh_flash_fixed.py` 写 recovery/misc 并回读校验）。
+- 配置文件副本在 `scripts/hang-fix/`（sysctl、journald、pmsg heartbeat、netconsole service）。

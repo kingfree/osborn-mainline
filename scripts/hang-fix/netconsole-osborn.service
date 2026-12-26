@@ -1,0 +1,12 @@
+[Unit]
+Description=osborn netconsole over wlan0 to host UDP 6666
+After=network.target NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/netconsole-up.sh
+
+[Install]
+WantedBy=multi-user.target

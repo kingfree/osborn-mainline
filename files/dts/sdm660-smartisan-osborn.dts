@@ -854,7 +854,12 @@
  */
 &sdhc_1 {
 	status = "okay";
-	supports-cqe;
+	/*
+	 * E1 (2026-12-27): supports-cqe removed. eMMC CQE was the primary suspect
+	 * for hard hangs under heavy I/O, but the same hang still reproduced with
+	 * CQE disabled (see docs/10 + research/kernel-hang-fix-results.md).
+	 * Kept disabled for now; re-test before restoring.
+	 */
 
 	mmc-hs200-1_8v;
 	mmc-hs400-1_8v;

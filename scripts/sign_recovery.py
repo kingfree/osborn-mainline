@@ -7,7 +7,13 @@ gz=gzip.compress(img, compresslevel=6, mtime=0)
 kernel=gz+dtb
 page=4096
 hdr=bytearray(page); hdr[0:8]=b'ANDROID!'
-cmd=b'console=tty0 loglevel=8 ignore_loglevel keep_bootcon panic=-1 nokaslr'
+# P0 (2026-12-27): enable GICv3 pseudo-NMI hardlockup detector (fixes
+# 'watchdog: Hard watchdog permanently disabled'), panic-on-lockup so a hang
+# auto-reboots after 10 s, and USB ACM console (ttyGS0 -> host COM5).
+# NOTE: ABL appends 'loglevel=0' after our cmdline, so runtime kernel.printk
+# must be raised by /etc/sysctl.d/90-hang.conf (see scripts/hang-fix/).
+# The DTB chosen/bootargs should carry the same string (ABL merges both).
+cmd=b'console=tty0 console=ttyGS0,115200 loglevel=7 keep_bootcon nokaslr irqchip.gicv3_pseudo_nmi=1 nmi_watchdog=panic softlockup_panic=1 panic=10 oops=panic'
 hdr[64:576]=cmd.ljust(512,b'\0')
 struct.pack_into('<10I',hdr,8,len(kernel),0x8000,len(rd),0x1000000,0,0xf00000,0x100,page,0,0xe04092a)
 def align(b,m): return b + b'\0'*((m-len(b)%m)%m)
