@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Osborn Smart key (left-side Smartisan "Capsule" button, evdev code 0x2fe).
+
+Short press  : toggle the wvkbd on-screen keyboard (SIGRTMIN).
+Long press   : toggle fcitx5 between pinyin and keyboard-us (>= 0.7 s).
+
+Runs as a system service (root) because it reads /dev/input/event* for the
+"gpio-keys" device; actions are executed as user osborn in the Hyprland session.
+"""
+import glob
+import os
+import struct
+import subprocess
+import sys
+import time
+
+CODE = 0x2fe
+LONG_PRESS = 0.7
+USER = "osborn"
+WVKBD_CMD = "/usr/local/bin/wvkbd-mobintl -H 210 --margin-bottom 54"
+
+ENV = {
+    "HOME": "/home/osborn",
+    "LANG": "zh_CN.UTF-8",
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "XDG_RUNTIME_DIR": "/run/user/1001",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1001/bus",
+    "GTK_IM_MODULE": "fcitx5",
+    "QT_IM_MODULE": "fcitx5",
+    "XMODIFIERS": "@im=fcitx",
+}
+
+
+def log(msg):
+    print("osborn-smartkey: " + msg, flush=True)
+
+
+def find_event_device():
+    for ev in sorted(glob.glob("/sys/class/input/event*")):
+        try:
+            with open(os.path.join(ev, "device", "name")) as f:
+                name = f.read().strip()
+        except OSError:
+            continue
+        if name == "gpio-keys":
+            return "/dev/input/" + os.path.basename(ev)
+    return None
+
+
+def as_osborn(cmd):
+    env_args = ["%s=%s" % (k, v) for k, v in ENV.items()]
+    return subprocess.run(
+        ["runuser", "-u", USER, "--", "env", "-i"] + env_args + ["sh", "-c", cmd],
+        check=False,
+    )
+
+
+def toggle_keyboard():
+    cmd = (
+        "if pgrep -x wvkbd-mobintl >/dev/null; then "
+        "pkill -RTMIN -x wvkbd-mobintl; "
+        "else cd /home/osborn && setsid " + WVKBD_CMD + " >/dev/null 2>&1 < /dev/null & "
+        "fi"
+    )
+    as_osborn(cmd)
+    log("short press -> toggle wvkbd")
+
+
+def toggle_ime():
+    cmd = (
+        "cur=$(fcitx5-remote -n 2>/dev/null); "
+        "if [ \"$cur\" = pinyin ]; then fcitx5-remote -s keyboard-us; "
+        "else fcitx5-remote -s pinyin; fi"
+    )
+    as_osborn(cmd)
+    log("long press -> toggle fcitx5 input method")
+
+
+def main():
+    dev = find_event_device()
+    if not dev:
+        log("gpio-keys event device not found; exiting")
+        return 1
+    log("watching %s for key code 0x%x" % (dev, CODE))
+    fd = os.open(dev, os.O_RDONLY)
+    press_at = None
+    size = struct.calcsize("llHHi")
+    while True:
+        data = os.read(fd, size)
+        if len(data) < size:
+            continue
+        _sec, _usec, typ, code, val = struct.unpack("llHHi", data)
+        if typ != 1 or code != CODE:
+            continue
+        now = time.monotonic()
+        if val == 1 and press_at is None:
+            press_at = now
+        elif val == 0 and press_at is not None:
+            held = now - press_at
+            press_at = None
+            if held >= LONG_PRESS:
+                toggle_ime()
+            else:
+                toggle_keyboard()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,9 +1,13 @@
--- ~/.config/hypr/autostart.lua (additions on top of Omarchy/OmaMobile defaults)
 -- Extra autostart processes.
 -- o.launch_on_start("my-service")
 
--- Omamobile: on-screen keyboard (squeekboard; required for touch input)
-o.launch_on_start("sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'")
+-- On-screen keyboard: wvkbd (zwp_virtual_keyboard_v1 key events -> fcitx5 works
+-- for Chinese pinyin). Started hidden; the left-side Smart key toggles it
+-- (osborn-smartkey.service). --margin-bottom leaves room below for the fcitx5
+-- candidate bar (which fcitx5 draws at the bottom edge in fullscreen windows).
+o.launch_on_start("sh -c 'exec /usr/local/bin/wvkbd-mobintl -H 210 --margin-bottom 54 --hidden'")
 
--- Chinese input method (fcitx5; used via GTK/Qt IM modules, not the Wayland IME slot)
+-- Chinese input method (fcitx5). squeekboard is no longer started, so fcitx5
+-- waylandim gets Hyprland's input-method slot (works for foot / OmaMobile shell
+-- text-input-v3 fields); GTK/Qt apps use GTK_IM_MODULE/QT_IM_MODULE=fcitx5.
 o.launch_on_start("fcitx5 -d")

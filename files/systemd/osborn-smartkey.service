@@ -1,0 +1,12 @@
+[Unit]
+Description=Osborn Smart key (left-side button 0x2fe): toggle wvkbd / fcitx5 input method
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/osborn-smartkey
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

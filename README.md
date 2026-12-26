@@ -19,7 +19,7 @@
 | 桌面 | ✅ | Hyprland 0.57.2 + Omarchy 4.5.0 + OmaMobile Shell 0.2.181（scale=3 → 360×720） |
 | Wi‑Fi | ✅ | WCN3990 / ath10k_snoc：原厂 modem 固件 + QRTR 用户态（pd-mapper/tqftpserv/rmtfs/diag-router）+ 自制 `board-2.bin` + 修改 `firmware-5.bin` 特性位（扫描不再崩） |
 | 音频 | 🟡 | 听筒播放 + 内置麦克风通过 PipeWire/UCM2 可用；**外放扬声器（MAX98927）尚未接通**（调研完成，需要 DAI link + 刷 DTB） |
-| 中文环境 | 🟡 | 系统 locale、Noto CJK、fcitx5 拼音在 GTK/Qt 应用（IM 模块）可用；OmaMobile 自绘界面仍部分英文；squeekboard 屏幕键盘仅提供拉丁字符（与 Hyprland 单输入法槽冲突） |
+| 中文环境 | ✅ | 系统 locale、Noto CJK；**wvkbd 屏幕键盘 + fcitx5 拼音在 GTK / foot / OmaMobile 搜索框均出候选**（left Smart key 短按开关键盘、长按切换中英文，见 docs/12）；OmaMobile 自绘界面仍部分英文 |
 | 相机 | 🟡 | IMX386（后主摄）驱动/CCI/CSI 链路 probe 成功并出帧，但 VFE 无 SOF；调研到上游待合并的 SDM660 CAMSS 修复系列（PR #270），尚未应用 |
 | 蓝牙 | 🟡 | WCN3990 控制器固件加载成功（`hci0`），BlueZ 已安装并启动；`bluetoothctl list` 仍为空（"No default controller available"），待排查 |
 | OpenCode | ✅ | 手机装了 OpenCode v2.6.7（linux‑arm64），导入 MiniMax Token Plan 凭据，默认模型 `minimax-cn-coding-plan/DeepSeek-Flash`，实测可回复 |
@@ -42,6 +42,7 @@ docs/                       可复现步骤与踩坑记录
   09-opencode.md            手机上安装 OpenCode + MiniMax Token Plan + 路由
   10-stability-pitfalls.md  卡死现象、硬复位、常见坑
   11-upstream-contribution.md  上游贡献格式研究与提交清单
+  12-wvkbd-smartkey.md     wvkbd 屏幕键盘 + fcitx5 触屏拼音 + 左侧胶囊键快捷键
   99-status-todo.md         未完成事项
 files/                      手机上实际使用的设备树、UCM、systemd、dotfiles、OpenCode 配置
 scripts/                    签名、EDL 刷写、initramfs、Wi-Fi 初始化、主机代理等脚本
