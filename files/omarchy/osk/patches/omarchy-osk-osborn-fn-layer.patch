@@ -1,0 +1,283 @@
+diff --git a/bin/omarchy-osk b/bin/omarchy-osk
+index 842642c..935a49a 100755
+--- a/bin/omarchy-osk
++++ b/bin/omarchy-osk
+@@ -2,6 +2,12 @@
+ # Start the omarchy-osk on-screen keyboard, styled from the current Omarchy
+ # theme and sized for the focused monitor. Extra arguments are passed on
+ # (e.g. --hidden).
++#
++# aarch64 port (Smartisan Nut Pro 2 / osborn, 1080x2160 @ 2x = 540x1080
++# logical): portrait and landscape heights are set separately
++# (OSK_HEIGHT_RATIO / OSK_LANDSCAPE_HEIGHT_RATIO), the data directory
++# defaults to /opt/omarchy-osk/data (OSK_DATA), and the font size follows
++# the smaller of the two orientations' row heights so both fit.
+ 
+ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-osk/config"
+ [[ -f $CONF ]] && source "$CONF"
+@@ -12,9 +18,10 @@ if [[ -z ${OSK_XKB:-} ]]; then
+   OSK_XKB=${OSK_XKB:-us}
+ fi
+ OSK_LANGS="${OSK_LANGS:-en}"          # languages: tag[:layout], e.g. en,fi,de:qwertz
+-OSK_HEIGHT_RATIO="${OSK_HEIGHT_RATIO:-0.40}"  # share of the screen height
++OSK_HEIGHT_RATIO="${OSK_HEIGHT_RATIO:-0.34}"                  # share of the logical portrait height
++OSK_LANDSCAPE_HEIGHT_RATIO="${OSK_LANDSCAPE_HEIGHT_RATIO:-0.50}"  # share of the logical landscape height
+ 
+-DATA="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-osk"
++DATA="${OSK_DATA:-/opt/omarchy-osk/data}"
+ # layouts/, locales/, languages.txt and popups.txt here override the installed ones
+ USER_DATA="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-osk"
+ THEME="$HOME/.local/state/omarchy/current/theme/colors.toml"
+@@ -42,18 +49,25 @@ accent=${accent:-89b4fa}
+ accent_text=$(color background)
+ accent_text=${accent_text:-1e1e2e}
+ 
+-# logical size of the focused monitor
+-read -r mon_h scale transform < <(hyprctl monitors -j 2>/dev/null |
+-  jq -r '(map(select(.focused)) + .)[0] | "\(.height) \(.scale) \(.transform)"')
+-if [[ $transform == 1 || $transform == 3 ]]; then
+-  mon_h=$(hyprctl monitors -j | jq -r '(map(select(.focused)) + .)[0].width')
+-fi
+-height=$(awk -v h="${mon_h:-1440}" -v s="${scale:-1}" -v r="$OSK_HEIGHT_RATIO" 'BEGIN { printf "%d", h / s * r }')
++# logical size of the focused monitor (raw pixels, scale and transform)
++read -r mon_w mon_h scale transform < <(hyprctl monitors -j 2>/dev/null |
++  jq -r '(map(select(.focused)) + .)[0] | "\(.width) \(.height) \(.scale) \(.transform)"')
++
++# portrait height (long side x portrait ratio) and landscape height
++# (short side x landscape ratio), in logical pixels
++read -r height landscape_height < <(awk -v w="${mon_w:-1080}" -v h="${mon_h:-2160}" -v s="${scale:-1}" \
++  -v rp="$OSK_HEIGHT_RATIO" -v rl="$OSK_LANDSCAPE_HEIGHT_RATIO" 'BEGIN {
++    lw = w / s; lh = h / s;
++    if (lw > lh) { long = lw; short = lh } else { long = lh; short = lw }
++    printf "%d %d", long * rp, short * rl
++  }')
+ 
+-# 4 key rows plus a suggestion strip
+-row=$(awk -v h="$height" 'BEGIN { printf "%d", h / 4.7 }')
+-font_size=$(awk -v r="$row" 'BEGIN { printf "%d", r * 0.24 }')
+-rounding=$(awk -v r="$row" 'BEGIN { printf "%d", r * 0.12 }')
++# 4 key rows plus a suggestion strip; the font follows the smaller row
++read -r font_size landscape_font rounding < <(awk -v h="$height" -v l="$landscape_height" 'BEGIN {
++  rp = h / 4.7; rl = l / 4.7;
++  r = (rp < rl) ? rp : rl;
++  printf "%d %d %d", r * 0.24, rl * 0.24, (h / 4.7) * 0.12
++}')
+ font=$(omarchy font current 2>/dev/null)
+ font=${font:-Sans}
+ 
+@@ -67,7 +81,7 @@ for lang in "${langs[@]}"; do
+ done
+ 
+ exec omarchy-oskd \
+-  -L "$height" -H "$height" \
++  -L "$landscape_height" -H "$height" \
+   --xkb "$OSK_XKB" \
+   --langs "$OSK_LANGS" --data "$USER_DATA:$DATA" \
+   ${dicts:+--dict "$dicts"} \
+diff --git a/port/README.md b/port/README.md
+new file mode 100644
+index 0000000..68ce462
+--- /dev/null
++++ b/port/README.md
+@@ -0,0 +1,13 @@
++# omarchy-osk aarch64 port (Smartisan Nut Pro 2 / osborn)
++
++Upstream: https://github.com/wouter-leistra/omarchy-osk v0.1.3 (30bf432).
++
++The Rust daemon needs no source changes for aarch64: it builds unmodified with
++`cargo build --release --target aarch64-unknown-linux-gnu` against
++pango/cairo/libxkbcommon (only the upstream installer and launcher assumed
++x86_64 and a 2160x1440 tablet). Changes are limited to `bin/omarchy-osk`
++(separate portrait/landscape height ratios, data directory, font sizing),
++plus this `port/` directory (installer, config example, user unit).
++
++Install: copy this tree to the phone, `tar -xzf` into /opt/omarchy-osk, run
++`bash /opt/omarchy-osk/port/install-aarch64.sh` as root. See REPORT.md.
+diff --git a/port/config.example b/port/config.example
+new file mode 100644
+index 0000000..11366af
+--- /dev/null
++++ b/port/config.example
+@@ -0,0 +1,14 @@
++# omarchy-osk config for Smartisan Nut Pro 2 (osborn, 540x1080 @ 2x logical)
++# (no inline comments after values: the auto-show daemon reads this file as key=value)
++
++# English swipe + suggestions; Chinese via fcitx5 pinyin
++OSK_LANGS="en"
++# portrait: share of logical height (1080 -> ~367 px)
++OSK_HEIGHT_RATIO="0.34"
++# landscape: share of logical height (540 -> 270 px)
++OSK_LANDSCAPE_HEIGHT_RATIO="0.50"
++# no Type Cover here: always auto-show on text focus
++OSK_AUTOSHOW="always"
++OSK_COVER_NAME="Type Cover Keyboard"
++# unset OSK_XKB: read Hyprland input:kb_layout (us on this phone)
++# OSK_DATA="/opt/omarchy-osk/data"
+diff --git a/port/install-aarch64.sh b/port/install-aarch64.sh
+new file mode 100755
+index 0000000..2921171
+--- /dev/null
++++ b/port/install-aarch64.sh
+@@ -0,0 +1,42 @@
++#!/bin/bash
++# Install omarchy-osk (aarch64 port) as an independent program in /opt/omarchy-osk.
++# Run as root from the unpacked port tree (the directory containing bin/ and data/),
++# or from anywhere with the tree unpacked at /opt/omarchy-osk.
++# Does not touch wvkbd, fcitx5, Hyprland or any autostart configuration.
++set -euo pipefail
++
++SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++DEST="${OSK_DEST:-/opt/omarchy-osk}"
++PREFIX="${OSK_BIN:-/usr/local/bin}"
++OSBORN_HOME=/home/osborn
++
++if [[ $(uname -m) != aarch64 ]]; then echo "install-aarch64.sh: needs aarch64 (this is $(uname -m))" >&2; exit 1; fi
++
++mkdir -p "$DEST/bin" "$DEST/data"
++if [[ $(cd "$DEST" && pwd) != "$SRC" ]]; then
++  install -m 755 "$SRC/bin/omarchy-oskd" "$DEST/bin/omarchy-oskd"
++  install -m 755 "$SRC/bin/omarchy-osk" "$DEST/bin/omarchy-osk"
++  install -m 755 "$SRC/bin/omarchy-osk-autoshow" "$DEST/bin/omarchy-osk-autoshow"
++  install -m 755 "$SRC/bin/omarchy-osk-toggle" "$DEST/bin/omarchy-osk-toggle"
++  install -m 755 "$SRC/bin/omarchy-osk-restart" "$DEST/bin/omarchy-osk-restart"
++  cp -a "$SRC/data/." "$DEST/data/"
++fi
++
++for b in omarchy-oskd omarchy-osk omarchy-osk-autoshow omarchy-osk-toggle omarchy-osk-restart; do
++  ln -sfn "$DEST/bin/$b" "$PREFIX/$b"
++done
++
++# config: only create it if missing, so edits survive reinstalls
++if [[ -d $OSBORN_HOME ]]; then
++  install -d -o osborn -g osborn "$OSBORN_HOME/.config/omarchy-osk"
++  if [[ ! -e $OSBORN_HOME/.config/omarchy-osk/config ]]; then
++    install -o osborn -g osborn -m 644 "$SRC/port/config.example" "$OSBORN_HOME/.config/omarchy-osk/config"
++    echo "wrote $OSBORN_HOME/.config/omarchy-osk/config"
++  fi
++fi
++
++# optional user unit for the auto-show daemon; installed but NOT enabled
++if [[ -f $SRC/port/omarchy-osk-autoshow.service ]]; then
++  install -D -m 644 "$SRC/port/omarchy-osk-autoshow.service" /etc/systemd/user/omarchy-osk-autoshow.service
++fi
++echo "installed omarchy-osk to $DEST; commands linked in $PREFIX"
+diff --git a/port/omarchy-osk-autoshow.service b/port/omarchy-osk-autoshow.service
+new file mode 100644
+index 0000000..b44917f
+--- /dev/null
++++ b/port/omarchy-osk-autoshow.service
+@@ -0,0 +1,13 @@
++[Unit]
++Description=omarchy-osk auto-show daemon (fcitx5 VirtualKeyboard DBus frontend)
++PartOf=graphical-session.target
++After=graphical-session.target
++
++[Service]
++Type=simple
++ExecStart=/usr/local/bin/omarchy-osk-autoshow
++Restart=on-failure
++RestartSec=2
++
++[Install]
++WantedBy=graphical-session.target
+diff --git a/port/uninstall-aarch64.sh b/port/uninstall-aarch64.sh
+new file mode 100755
+index 0000000..66bf3e7
+--- /dev/null
++++ b/port/uninstall-aarch64.sh
+@@ -0,0 +1,14 @@
++#!/bin/bash
++# Remove the omarchy-osk aarch64 port. Keeps the user config unless --purge.
++set -euo pipefail
++DEST="${OSK_DEST:-/opt/omarchy-osk}"
++PREFIX="${OSK_BIN:-/usr/local/bin}"
++for b in omarchy-oskd omarchy-osk omarchy-osk-autoshow omarchy-osk-toggle omarchy-osk-restart; do
++  [[ -L "$PREFIX/$b" && "$(readlink "$PREFIX/$b")" == "$DEST/bin/$b" ]] && rm -f "$PREFIX/$b"
++done
++rm -rf "$DEST" /etc/systemd/user/omarchy-osk-autoshow.service
++if [[ ${1:-} == --purge ]]; then
++  rm -rf /home/osborn/.config/omarchy-osk
++  rm -f /home/osborn/.config/systemd/user/omarchy-osk-autoshow.service
++fi
++echo "removed omarchy-osk aarch64 port"
+diff --git a/src/keyboard.rs b/src/keyboard.rs
+index 96785e3..f9369fc 100644
+--- a/src/keyboard.rs
++++ b/src/keyboard.rs
+@@ -16,7 +16,22 @@ pub mod keys {
+     pub const KEY_LEFTSHIFT: u32 = 42;
+     pub const KEY_LEFTALT: u32 = 56;
+     pub const KEY_SPACE: u32 = 57;
++    pub const KEY_SYSRQ: u32 = 99;
+     pub const KEY_HOME: u32 = 102;
++    pub const KEY_INSERT: u32 = 110;
++    pub const KEY_DELETE: u32 = 111;
++    pub const KEY_F1: u32 = 59;
++    pub const KEY_F2: u32 = 60;
++    pub const KEY_F3: u32 = 61;
++    pub const KEY_F4: u32 = 62;
++    pub const KEY_F5: u32 = 63;
++    pub const KEY_F6: u32 = 64;
++    pub const KEY_F7: u32 = 65;
++    pub const KEY_F8: u32 = 66;
++    pub const KEY_F9: u32 = 67;
++    pub const KEY_F10: u32 = 68;
++    pub const KEY_F11: u32 = 87;
++    pub const KEY_F12: u32 = 88;
+     pub const KEY_UP: u32 = 103;
+     pub const KEY_PAGEUP: u32 = 104;
+     pub const KEY_LEFT: u32 = 105;
+@@ -127,7 +142,8 @@ impl Key {
+ pub const ABC: usize = 0;
+ pub const SYM: usize = 1;
+ pub const SYM2: usize = 2;
+-pub const NUM_LAYOUTS: usize = 3;
++pub const FN: usize = 3;
++pub const NUM_LAYOUTS: usize = 4;
+ 
+ pub struct Layout {
+     /// index into Kbd::sets
+@@ -242,16 +258,32 @@ pub fn builtin_sets() -> Vec<Vec<Key>> {
+     sym2.extend([sp("←", KEY_LEFT), sp("↓", KEY_DOWN), sp("↑", KEY_UP), sp("→", KEY_RIGHT), sp("Home", KEY_HOME), sp("End", KEY_END), sp("PgUp", KEY_PAGEUP), sp("PgDn", KEY_PAGEDOWN)]);
+     sym2.push(end_row());
+     sym2.push(Key::new("?123", "?123", 2.0, KeyType::Layout).to(SYM).scheme(1));
+-    chars(&mut sym2, &[("<", "<"), (">", ">"), ("=", "="), ("£", "£"), ("§", "§"), ("½", "½"), ("¤", "¤")]);
++    chars(&mut sym2, &[("<", "<"), (">", ">"), ("=", "="), ("£", "£"), ("½", "½"), ("¤", "¤")]);
++    sym2.push(Key::new("Fn", "Fn", 1.0, KeyType::Layout).to(FN).scheme(1));
+     sym2.push(bksp());
+     sym2.push(end_row());
+     sym2.extend(bottom_row("ABC", ABC));
+ 
+-    vec![abc, sym, sym2]
++    // osborn: extra Fn layer with F1-F12 + navigation/editing keys
++    let mut fnl = Vec::new();
++    for (l, c) in [("F1", KEY_F1), ("F2", KEY_F2), ("F3", KEY_F3), ("F4", KEY_F4),
++                   ("F5", KEY_F5), ("F6", KEY_F6), ("F7", KEY_F7), ("F8", KEY_F8),
++                   ("F9", KEY_F9), ("F10", KEY_F10), ("F11", KEY_F11), ("F12", KEY_F12)] {
++        fnl.push(sp(l, c));
++    }
++    fnl.push(end_row());
++    fnl.extend([sp("Ins", KEY_INSERT), sp("Home", KEY_HOME), sp("PgUp", KEY_PAGEUP),
++                sp("PgDn", KEY_PAGEDOWN), sp("End", KEY_END), sp("Del", KEY_DELETE),
++                sp("Esc", KEY_ESC), sp("Tab", KEY_TAB), sp("←", KEY_LEFT), sp("↓", KEY_DOWN),
++                sp("↑", KEY_UP), sp("→", KEY_RIGHT)]);
++    fnl.push(end_row());
++    fnl.extend(bottom_row("=<", SYM2));
++
++    vec![abc, sym, sym2, fnl]
+ }
+ 
+ pub fn layer_by_name(name: &str) -> Option<usize> {
+-    ["abc", "sym", "sym2"].iter().position(|n| *n == name)
++    ["abc", "sym", "sym2", "fn"].iter().position(|n| *n == name)
+ }
+ 
+ /// What the keyboard sends to the compositor.
+@@ -419,6 +451,7 @@ impl Kbd {
+                 Layout { set: 0, name: "abc", abc: true, keyheight: 0 },
+                 Layout { set: 1, name: "sym", abc: false, keyheight: 0 },
+                 Layout { set: 2, name: "sym2", abc: false, keyheight: 0 },
++                Layout { set: 3, name: "fn", abc: false, keyheight: 0 },
+             ],
+             layout: ABC,
+             trail: schemes[0].swipe,

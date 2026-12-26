@@ -1,15 +1,16 @@
 # /home/osborn/.bash_profile
 # Auto-start Hyprland on tty1 auto-login with Chinese locale + fcitx5 env.
+# Wayland native text-input (fcitx5 waylandim) is used for GTK apps, so
+# GTK_IM_MODULE must stay unset (setting it triggers fcitx5's Wayland warning
+# and can break/preedit duplicate text). Qt/SDL/X11 keep the Omarchy defaults.
 if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
   export LANG=zh_CN.UTF-8
   export LANGUAGE=zh_CN:en
   export XDG_SESSION_TYPE=wayland
   export LIBSEAT_BACKEND=logind
-  export GTK_IM_MODULE=fcitx5
-  export QT_IM_MODULE=fcitx5
-  export SDL_IM_MODULE=fcitx5
+  export QT_IM_MODULE=fcitx
+  export SDL_IM_MODULE=fcitx
   export XMODIFIERS=@im=fcitx
   export INPUT_METHOD=fcitx
-  export GLFW_IM_MODULE=ibus
   exec /usr/bin/start-hyprland
 fi

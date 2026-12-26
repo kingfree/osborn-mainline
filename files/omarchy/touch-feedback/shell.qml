@@ -10,6 +10,37 @@ import Quickshell.Wayland
 ShellRoot {
   id: root
   property int nextId: 1
+  // Follow the current Omarchy theme accent (colors.toml accent/blue).
+  property string accent: "#7aa2f7"
+
+  function updateAccent(raw) {
+    var lines = String(raw || "").split("\n")
+    var blue = ""
+    for (var i = 0; i < lines.length; i++) {
+      var m = lines[i].match(/^\s*([a-zA-Z_]+)\s*=\s*"#?([0-9a-fA-F]{6})"/)
+      if (!m) continue
+      if (m[1] === "accent") { accent = "#" + m[2]; return }
+      if (m[1] === "blue") blue = "#" + m[2]
+    }
+    if (blue !== "") accent = blue
+  }
+
+  FileView {
+    id: colorsFile
+    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/colors.toml"
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: root.updateAccent(text())
+  }
+  // Theme switches retarget the current/theme symlink; poll-reload the file
+  // so the accent follows even if the inotify watch is lost during the switch.
+  Timer {
+    id: colorReload
+    interval: 2500
+    running: true
+    repeat: true
+    onTriggered: colorsFile.reload()
+  }
 
   ListModel { id: tapModel }
 
@@ -84,7 +115,7 @@ ShellRoot {
             height: 46
             radius: 23
             color: "transparent"
-            border.color: "#7aa2f7"
+            border.color: root.accent
             border.width: 3
             opacity: 0.95
             scale: 0.45
@@ -100,7 +131,7 @@ ShellRoot {
             width: 14
             height: 14
             radius: 7
-            color: "#7aa3f7"
+            color: root.accent
             opacity: 0.85
             SequentialAnimation on opacity {
               running: true

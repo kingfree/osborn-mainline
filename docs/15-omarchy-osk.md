@@ -13,6 +13,16 @@
 - **自动弹收**（`omarchy-osk-autoshow`，fcitx5 VirtualKeyboard D-Bus 前端）随包安装为 `/etc/systemd/user/omarchy-osk-autoshow.service`，**未启用**（实验性，自动测试被卡死打断）；当前用左侧胶囊键手动开关。
 - wvkbd 已从自启和快捷键移除；`/usr/local/bin/wvkbd-mobintl` 二进制与源码（`/opt/wvkbd-src`、`patches/wvkbd-osborn-keyboard.patch`）保留作回退。
 
+## 1.1 Fn 功能键层（Rust 版补上 F1–F12）
+
+- 讨论 #10028 是更早的 C/C++ 版 omarchy-osk（ekollof），主键盘常驻 Esc/数字行/Tab/Ctrl/Alt/Super/方向键；我们用的是 wouter-leistra 的 Rust 重写版 v0.1.3，原版只有三层：ABC / `?123`(SYM) / `=<`(SYM2，含 Esc/Tab/Ctrl/Alt/Super/方向键/Home/End/PgUp/PgDn)，没有 F1–F12。
+- 已修改 `src/keyboard.rs`（补丁 `files/omarchy/osk/patches/omarchy-osk-osborn-fn-layer.patch`）：
+  - 新增第 4 层 `fn`（`FN=3, NUM_LAYOUTS=4`）；
+  - `=< ` 页把不常用的 `§` 换成 `Fn` 键；
+  - Fn 层：第一行 `F1–F12`，第二行 `Ins Home PgUp PgDn End Del Esc Tab ← ↓ ↑ →`，底行 `=<` 返回 + 空格/./Enter/隐藏键；
+  - 补全 `KEY_F1..KEY_F12/KEY_INSERT/KEY_DELETE/KEY_SYSRQ` 键码与 layout 名 `fn`。
+- 交叉编译出的新 aarch64 二进制替换到手机 `/opt/omarchy-osk/bin/omarchy-oskd`（原版备份为 `omarchy-oskd.orig`，仓库 `files/omarchy/osk/artifacts/omarchy-oskd` 同步更新为含 Fn 层版本，sha256 `31c63d176f56e6e1ea2e0a088fbd39191040462f5fbbcefe6ef03dca0bf9da66`）。真机触摸 `?123 → =< → Fn` 已确认显示完整 Fn 层（截图 `fn_layer.png`）。
+
 ## 2. 触屏点击涟漪反馈（osborn-touch）
 
 - 目的：每次点击屏幕都能立刻看到触点位置与是否被识别（也方便排查坐标映射）。
@@ -21,6 +31,7 @@
   - 同一 QML 里 `Process { command: ["/usr/local/bin/osborn-touchd", "--stream"]; stdout: SplitParser ... }`：无需每次点击启动 IPC 子进程（实测 `qs ipc` 单次约 0.36s，太慢），延迟降到毫秒级。
   - `/usr/local/bin/osborn-touchd`（Python3，桌面用户 osborn，已在 input 组）：扫描 `Synaptics OSBORN`（以及测试用的 `osborn-test-touch`）evdev 设备，读取 MT 协议 B 事件（slot / tracking_id / position_x,y / SYN_REPORT），一次按下打印一行 `X Y`。坐标映射：`hyprctl monitors -j` 取 focused 输出的 width/height/scale/transform，归一化原始坐标后按 libinput 矩阵 `(4-transform)%4` 做逆变换（与 `input:touchdevice:transform` 完全一致），再乘旋转后的逻辑尺寸。hyprctl 结果缓存 1s；设备每 0.5s 重扫以支持热插拔测试设备。
 - 自启：`autostart.lua` 增加一行 `quickshell -n -p /home/osborn/.local/share/osborn-touch/shell.qml`（daemon 由 overlay 的子进程启动，不需要单独自启）。
+- 颜色跟随主题：overlay 读取 `~/.local/state/omarchy/current/theme/colors.toml` 的 `accent`（没有则 `blue`），并在主题切换后每 2.5s reload 该文件，切主题后涟漪颜色自动变化。
 - 验证：竖屏 2x tap 原始 (270,540) → 映射逻辑 (135,270) → 截图涟漪圆心正好落在物理 (270,540)（`ripple5.png`）；真正用手指点状态栏也能看到涟漪（`ripple4.png`）；横竖屏坐标公式与 `input:touchdevice:transform=(4-t)%4` 一致（见 docs/14 的四方向验证）。
 
 ## 3. 为什么改成 1x 后触摸不响应（已修）
@@ -50,3 +61,8 @@
 | `files/omarchy/monitor/` | 显示器面板方向 UI、`omarchy-monitor-state`、i18n、缩放补丁脚本、install.sh |
 | `files/bin/osborn-rotate` | 四方向旋转 + 触屏校准同步 + 重启 omarchy-osk |
 | `files/bin/osborn-smartkey`、`files/dotfiles/hypr-autostart.lua` | 胶囊键改控 omarchy-osk；自启 omarchy-osk + fcitx5 + 涟漪 overlay |
+
+## 6. 后续修复记录（2026-12-26 晚）
+
+- **Wayland 诊断提示**：根因是 `~/.bash_profile` 里手动导出的 `GTK_IM_MODULE=fcitx5`（Wayland 下 GTK 走 text-input-v3 + fcitx5 waylandim，不需要 IM 模块，设置后 fcitx5 会弹“Wayland 诊断”推荐取消）。已更新 `files/dotfiles/bash_profile`：去掉 `GTK_IM_MODULE`，QT/SDL 改为 Omarchy 默认 `fcitx`，保留 XMODIFIERS/INPUT_METHOD；当前会话用 `systemctl --user unset-environment GTK_IM_MODULE` + 以无 GTK_IM_MODULE 环境重启 fcitx5 生效。
+- **应用菜单图标**：所有 Omarchy 主题的 `icons.theme` 都是 `Yaru-*`（如 matte-black→Yaru-red），但手机只装了 Adwaita/hicolor，没装 `yaru-icon-theme`（omarchy 仓库包，43 MiB 下载），导致菜单/dock 图标缺失去回退。已安装 `yaru-icon-theme` 并随 `pacman -Syu` 更新系统。
