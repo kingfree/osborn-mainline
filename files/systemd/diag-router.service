@@ -1,0 +1,11 @@
+[Unit]
+Description=Qualcomm diag-router (QRTR diag over unix socket)
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/bin/diag-router
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

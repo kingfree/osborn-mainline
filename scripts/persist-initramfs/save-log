@@ -1,0 +1,3 @@
+#!/bin/sh
+# Re-run evidence collection and rewrite the next raw logfs slot (on demand).
+exec /init log-once

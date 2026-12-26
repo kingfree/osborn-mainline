@@ -1,0 +1,5 @@
+#!/bin/sh
+# Plain PSCI SYSTEM_RESET (what mainline's init did before) - for comparison,
+# normally lands in 05c6:900e (XBLRamDump / Sahara memory-debug).
+sync
+reboot -f

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Hard reset via PS_HOLD only (no restart_reason written): test helper.
+sync
+echo "PS_HOLD=0 -> hard reset (restart_reason left as is)"
+physmem w 0x10ac000 0
+sleep 2
+echo "PS_HOLD did not reset; trying PSCI reboot -f"
+reboot -f

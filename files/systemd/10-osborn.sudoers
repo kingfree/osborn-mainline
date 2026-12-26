@@ -1,0 +1,2 @@
+# /etc/sudoers.d/10-osborn  (chmod 440)
+osborn ALL=(ALL:ALL) NOPASSWD: ALL

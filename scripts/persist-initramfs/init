@@ -1,0 +1,294 @@
+#!/bin/busybox sh
+# osborn (Smartisan Nut Pro 2) mainline first-light initramfs.
+# USB CDC NCM + ACM gadget, dropbear SSH (root; key + blank password), raw
+# TCP shell on 2323, ACM getty, tty1 shell. Never reboots by itself.
+# Logs to /dev/kmsg, /tmp/firstlight.log and raw slot-ring on /dev/mmcblk0p27.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+umask 022
+
+LOGFS=/dev/mmcblk0p27
+[ -b /dev/mmcblk1p27 ] && LOGFS=/dev/mmcblk1p27
+LOG=/tmp/firstlight.log
+G=/sys/kernel/config/usb_gadget/g1
+BOUND=""
+NET_UP=""
+LOG_SLOT_BYTES=1048576
+LOG_SLOTS=8
+
+mkdir -p /proc /sys /dev /tmp /root /etc/dropbear /var/run /var/empty /run /dev/pts
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs -o mode=1777 tmpfs /tmp 2>/dev/null
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+[ -c /dev/kmsg ] || mknod /dev/kmsg c 1 11 2>/dev/null
+[ -c /dev/null ] || mknod /dev/null c 1 3 2>/dev/null
+
+echo "<6>osborn-fl: INIT_START (pid 1, osborn first-light NCM+SSH initramfs)" > /dev/kmsg 2>/dev/null
+: > "$LOG"
+
+klog() {
+	echo "osborn-fl: $*" >> "$LOG" 2>/dev/null
+	echo "<6>osborn-fl: $*" > /dev/kmsg 2>/dev/null
+	echo "osborn-fl: $*"
+}
+
+refresh_static() {
+	{
+		echo "=== osborn first-light: static boot evidence ==="
+		echo "collected: $(date)"
+		echo "--- uname -a"; uname -a
+		echo "--- /proc/version"; cat /proc/version
+		echo "--- /proc/device-tree/model"; tr '\0' ' ' < /proc/device-tree/model 2>/dev/null; echo
+		echo "--- /proc/device-tree/compatible"; tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null
+		echo "--- /proc/cmdline"; cat /proc/cmdline
+		echo "--- /dev/mmcblk*"; ls -l /dev/mmcblk* 2>&1
+		echo "--- /sys/block"; ls /sys/block 2>&1
+		echo "--- /sys/class/mmc_host"; ls -l /sys/class/mmc_host 2>&1
+		echo "--- /sys/bus/platform/drivers/sdhci-msm"; ls -l /sys/bus/platform/drivers/sdhci-msm 2>&1
+		echo "--- /proc/iomem"; cat /proc/iomem 2>&1
+		echo "--- physmem imem"; physmem imem 2>&1
+		echo "--- regulators"; for r in /sys/class/regulator/regulator.*; do echo "$(cat $r/name 2>/dev/null) state=$(cat $r/state 2>/dev/null) uV=$(cat $r/microvolts 2>/dev/null)"; done
+	} > /tmp/static.txt 2>&1
+}
+
+dynamic_info() {
+	echo "--- uptime: $(cat /proc/uptime 2>/dev/null)"
+	echo "--- /sys/class/udc:"; ls /sys/class/udc 2>&1
+	for u in /sys/class/udc/*; do [ -e "$u" ] && echo "  $(basename $u): state=$(cat $u/state 2>&1)"; done
+	echo "--- gadget UDC: $(cat $G/UDC 2>&1)"
+	echo "--- /sys/class/net:"; ls /sys/class/net 2>&1
+	echo "--- ip addr:"; ip addr 2>&1
+	echo "--- /dev/mmcblk*:"; ls -l /dev/mmcblk* 2>&1
+	echo "--- /sys/block:"; ls /sys/block 2>&1
+	echo "--- /proc/net/tcp:"; cat /proc/net/tcp 2>&1
+	echo "--- processes:"; ps 2>&1
+	echo "--- dropbear.log:"; tail -n 12 /tmp/dropbear.log 2>&1
+	echo "--- dmesg usb/mmc/phy/regulator:"; dmesg 2>/dev/null | grep -iE 'dwc3|qusb|phy|udc|gadget|configfs|sdhci|mmc|espresso|mmcblk|regulator|rpm|clk|defer|error|fail' | tail -n 60
+}
+
+flush_logfs() {
+	[ -b "$LOGFS" ] || return 1
+	n=$(cat /tmp/slot 2>/dev/null); [ -n "$n" ] || n=0
+	slot=$((n % LOG_SLOTS)); off=$((slot * LOG_SLOT_BYTES))
+	{
+		echo "FLSN1 slot=$n time=$(date)"
+		echo
+		cat "$LOG" 2>/dev/null
+		echo
+		cat /tmp/static.txt 2>/dev/null
+		echo
+		echo "=== dynamic @ $(date)"
+		dynamic_info
+		echo "=== full dmesg @ $(date)"
+		dmesg
+	} > /tmp/snap 2>&1
+	sz=$(wc -c < /tmp/snap)
+	if dd if=/tmp/snap of="$LOGFS" bs=4096 seek=$((off / 4096)) conv=fsync 2>/tmp/dd.err; then
+		echo $((n + 1)) > /tmp/slot
+		echo "<6>osborn-fl: LOGFS_WRITTEN slot=$slot offset=$off bytes=$sz" > /dev/kmsg 2>/dev/null
+		return 0
+	else
+		echo "<6>osborn-fl: LOGFS_FAIL slot=$slot: $(cat /tmp/dd.err 2>/dev/null)" > /dev/kmsg 2>/dev/null
+		return 1
+	fi
+}
+
+kmsg_evidence() {
+	echo "<6>osborn-fl: ==== evidence begin ====" > /dev/kmsg 2>/dev/null
+	while IFS= read -r l; do echo "<6>osborn-fl| $l" > /dev/kmsg 2>/dev/null; done < /tmp/static.txt
+	echo "<6>osborn-fl: ==== dmesg begin ====" > /dev/kmsg 2>/dev/null
+	dmesg 2>/dev/null | while IFS= read -r l; do echo "<6>osborn-fl| $l" > /dev/kmsg 2>/dev/null; done
+	echo "<6>osborn-fl: ==== evidence end ====" > /dev/kmsg 2>/dev/null
+}
+
+setup_gadget() {
+	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0" "$G/functions/acm.GS0"
+	echo 0x1d6b > "$G/idVendor"
+	echo 0x0104 > "$G/idProduct"
+	echo 0x0100 > "$G/bcdDevice"
+	echo "Smartisan" > "$G/strings/0x409/manufacturer"
+	echo "Osborn Firstlight NCM+ACM" > "$G/strings/0x409/product"
+	echo "osborn-firstlight" > "$G/strings/0x409/serialnumber"
+	echo "NCM + ACM" > "$G/configs/c.1/strings/0x409/configuration"
+	echo 250 > "$G/configs/c.1/MaxPower"
+	[ -e "$G/configs/c.1/ncm.usb0" ] || ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
+	[ -e "$G/configs/c.1/acm.GS0" ] || ln -s "$G/functions/acm.GS0" "$G/configs/c.1/acm.GS0"
+}
+
+try_bind() {
+	[ -n "$BOUND" ] && return 0
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$udc" ] || return 1
+	if echo "$udc" > "$G/UDC" 2>/tmp/udc.err; then
+		BOUND="$udc"
+		klog "USB_GADGET_BOUND udc=$udc"
+		klog "dwc3: $(dmesg | grep -iE 'dwc3|qusb2|udc' | tail -n 6 | tr '\n' '|')"
+		return 0
+	fi
+	klog "USB_BIND_FAIL udc=$udc: $(cat /tmp/udc.err 2>/dev/null)"
+	return 1
+}
+
+setup_net() {
+	[ -n "$NET_UP" ] && return 0
+	ip link set lo up 2>/dev/null
+	i=0
+	while [ $i -lt 15 ]; do
+		[ -e /sys/class/net/usb0 ] && break
+		sleep 1; i=$((i + 1))
+	done
+	iface=""
+	for n in /sys/class/net/*; do
+		b=$(basename "$n")
+		[ "$b" = lo ] && continue
+		iface="$b"
+		[ "$b" = usb0 ] && break
+	done
+	if [ -z "$iface" ]; then
+		klog "NET_NO_INTERFACE (no non-lo netdev after UDC bind)"
+		return 1
+	fi
+	ip link set "$iface" up 2>/tmp/ip.err
+	ip addr add 172.16.42.1/24 dev "$iface" 2>>/tmp/ip.err
+	if ip addr show "$iface" 2>/dev/null | grep -q 172.16.42.1; then
+		NET_UP="$iface"
+		klog "NET_UP iface=$iface 172.16.42.1/24"
+		return 0
+	fi
+	klog "NET_FAIL iface=$iface: $(cat /tmp/ip.err 2>/dev/null | tr '\n' ' ')"
+	return 1
+}
+
+start_services() {
+	[ -f /tmp/services-started ] && return 0
+	: > /tmp/services-started
+	mkdir -p /etc/dropbear /var/run /var/empty /root/.ssh
+	chmod 700 /etc/dropbear /root /root/.ssh
+	chmod 600 /root/.ssh/authorized_keys 2>/dev/null
+	if [ -x /usr/sbin/dropbear ]; then
+		/usr/sbin/dropbear -R -E -B -p 22 > /tmp/dropbear.log 2>&1 &
+		klog "DROPBEAR_STARTED ssh-port=22 (root: key or blank password; -R -B)"
+	else
+		klog "DROPBEAR_MISSING"
+	fi
+	/bin/busybox nc -lk -p 2323 -e /bin/sh > /tmp/nc.log 2>&1 &
+	klog "NCSHELL_STARTED raw-tcp-port=2323"
+	(
+		while true; do
+			[ -c /dev/ttyGS0 ] && setsid getty -n -l /bin/sh 115200 ttyGS0 vt100 </dev/ttyGS0 >/dev/ttyGS0 2>&1
+			sleep 2
+		done
+	) >/dev/null 2>&1 &
+	klog "ACM_GETTY_LOOP_STARTED ttyGS0"
+	(
+		while true; do
+			[ -c /dev/tty1 ] && setsid -c sh -i </dev/tty1 >/dev/tty1 2>&1
+			sleep 2
+		done
+	) >/dev/null 2>&1 &
+	klog "TTY1_SHELL_LOOP_STARTED"
+}
+
+# -------- log-once helper mode (/bin/save-log) --------
+if [ "$1" = "log-once" ]; then
+	[ -s /tmp/static.txt ] || refresh_static
+	if flush_logfs; then echo "logfs updated"; else echo "logfs not available"; fi
+	exit 0
+fi
+
+# -------- early evidence --------
+klog "INIT_EARLY mounts done; logfs=$LOGFS present=$([ -b "$LOGFS" ] && echo yes || echo no)"
+refresh_static
+kmsg_evidence
+klog "UNAME $(uname -a)"
+klog "VERSION $(cat /proc/version)"
+klog "MODEL $(tr '\0' ' ' < /proc/device-tree/model 2>/dev/null)"
+klog "MMCBLK $(ls /dev/mmcblk* 2>/dev/null | tr '\n' ' ')"
+klog "SYSBLOCK $(ls /sys/block 2>/dev/null | tr '\n' ' ')"
+klog "IMEM $(physmem imem 2>&1 | tr '\n' ';' )"
+klog "IOMEM $(grep -iE 'System RAM|Kernel code|Kernel data|ps_hold|0c0c4000|mmc' /proc/iomem 2>/dev/null | tr '\n' ';' )"
+
+
+ROOTDEV=/dev/mmcblk1p49
+try_boot_root() {
+	i=0
+	while [ ! -b "$ROOTDEV" ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+	if [ ! -b "$ROOTDEV" ]; then
+		klog "ROOTDEV_ABSENT $ROOTDEV"
+		return 1
+	fi
+	mkdir -p /newroot
+	if ! mount -t ext4 -o rw,noatime "$ROOTDEV" /newroot 2>/tmp/rootmnt.err; then
+		klog "ROOT_MOUNT_FAIL $ROOTDEV: $(cat /tmp/rootmnt.err 2>/dev/null | tr '\n' ' ')"
+		return 1
+	fi
+	if [ ! -x /newroot/sbin/init ]; then
+		klog "ROOT_NO_INIT on $ROOTDEV"
+		umount /newroot 2>/dev/null
+		return 1
+	fi
+	klog "ROOT_MOUNTED $ROOTDEV -> /newroot; switching to /sbin/init"
+	for m in proc sys dev; do
+		mount -o move "/$m" "/newroot/$m" 2>/tmp/mv.err || {
+			klog "MOVE_FAIL /$m: $(cat /tmp/mv.err 2>/dev/null | tr '\n' ' ')"
+			umount "/$m" 2>/dev/null
+			[ "$m" = dev ] && mount -t devtmpfs devtmpfs "/newroot/dev" 2>/dev/null
+			[ "$m" = proc ] && mount -t proc proc "/newroot/proc" 2>/dev/null
+			[ "$m" = sys ] && mount -t sysfs sysfs "/newroot/sys" 2>/dev/null
+		}
+	done
+	sync
+	exec switch_root /newroot /sbin/init
+}
+
+setup_gadget
+
+tries=0
+[ -b "$LOGFS" ] && flush_logfs
+
+boot_tries=0
+while [ $boot_tries -lt 20 ]; do
+	boot_tries=$((boot_tries + 1))
+	if [ -z "$BOUND" ]; then
+		try_bind && setup_net
+	fi
+	[ -n "$BOUND" ] && break
+	sleep 1
+done
+try_boot_root || klog "ROOT_BOOT_UNAVAILABLE falling back to initramfs shell"
+
+while true; do
+	tries=$((tries + 1))
+	if [ -z "$BOUND" ]; then
+		if try_bind; then
+			setup_net && start_services
+		elif [ $tries -eq 30 ]; then
+			klog "UDC_TIMEOUT after 30s: /sys/class/udc empty; dmesg: $(dmesg | grep -iE 'dwc3|qusb|phy|usb|clk|regulator|rpm|defer|error|fail' | tail -n 14 | tr '\n' '|')"
+		fi
+	else
+		[ -z "$NET_UP" ] && { setup_net && start_services; }
+	fi
+
+	# periodic persistence + status
+	if [ $((tries % 2)) -eq 0 ]; then
+		[ -b "$LOGFS" ] && flush_logfs
+	fi
+	if [ $((tries % 12)) -eq 0 ]; then
+		up=$(cut -d' ' -f1 /proc/uptime)
+		klog "STATUS uptime=$up bound=${BOUND:-none} net=${NET_UP:-none} mmc=[$(ls /dev/mmcblk* 2>/dev/null | tr '\n' ' ')] udc=[$(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')]"
+	fi
+	if [ $tries -eq 6 ]; then
+		[ -b "$LOGFS" ] || klog "LOGFS_ABSENT /dev/mmcblk0p27 still missing at uptime=$(cut -d' ' -f1 /proc/uptime); dmesg mmc: $(dmesg | grep -iE 'sdhci|mmc|espresso|pwr_irq' | tail -n 10 | tr '\n' '|')"
+	fi
+	if [ $tries -gt 3600 ]; then
+		# keep LOG bounded (~512 KiB tail); old snapshots stay in the logfs ring
+		sz=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+		if [ "$sz" -gt 1048576 ]; then tail -c 524288 "$LOG" > /tmp/log.tail 2>/dev/null && mv /tmp/log.tail "$LOG"; fi
+		tries=1
+	fi
+	sleep 5
+done

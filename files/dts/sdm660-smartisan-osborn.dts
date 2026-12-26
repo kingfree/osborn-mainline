@@ -1,0 +1,1056 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Smartisan Nut Pro 2 (OS105, codename "osborn")
+ * Draft mainline device tree, targeting sdm660-mainline/linux branch
+ * sdm660-7.4.0 (sdm660.dtsi + pm660.dtsi + pm660l.dtsi).
+ *
+ * References:
+ *  - sdm660-bbry-common.dtsi / sdm660-bbry-athena-syna.dts:
+ *      Synaptics TD4310 TDDI panel + RMI4 touch, shared reset GPIO, LCDB
+ *      fixed regulator, PM660L WLED, WCN3990, simplefb keep-alive clocks.
+ *  - sdm660-xiaomi-lavender-common.dtsi:
+ *      PM660 / PM660L RPM regulators, SDHCI1 (eMMC), QUSB2/USB3, WCN3990
+ *      WiFi + BT on UART, audio (PM660L analog codec + LPASS).
+ *  - sdm660-xiaomi-clover-common.dtsi:
+ *      SMB1351 parallel charger on blsp_i2c2, simplefb clock list.
+ *  - Stock downstream DTB extracted from the osborn boot.img appended DTBs
+ *      (sdm660-qrd base, msm-id 0x13d, board-id 0x1000b, Smartisan customised;
+ *      see ../hw/stock0.dts.txt) and stock kernel config (../hw/stock_config.txt).
+ *
+ * Hardware facts were confirmed with read-only adb on the live phone
+ * (2026-12-25): dmesg, sysfs and /proc from the stock Android 7.1.1 build
+ * NGI77B. The collected logs and the hardware summary are in ../hw/.
+ * Values still marked TODO are unconfirmed (firmware/BDF names, exact DSI
+ * timings, machine-driver wiring, GPIO details not exposed by the stock DT).
+ */
+
+/dts-v1/;
+
+#include "sdm660.dtsi"
+#include "pm660.dtsi"
+#include "pm660l.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/input/qcom,spmi-haptics.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+
+/delete-node/ &zap_shader_region;
+
+/ {
+	model = "Smartisan Nut Pro 2";
+	compatible = "smartisan,osborn", "qcom,sdm660";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &blsp1_uart2;	/* Debug UART (stock: serial@0c170000, enabled) */
+		serial1 = &blsp2_uart1;	/* WCN3990 Bluetooth UART (stock: uart@c1af000, enabled) */
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+
+		framebuffer0: framebuffer@9d400000 {
+			compatible = "simple-framebuffer";
+			/*
+			 * Live fb0 (mdssfb_80000): modes "U:1080x2160p-60",
+			 * virtual_size 1080,4320 (double buffer), bpp 32,
+			 * stride 4352. Use the hardware stride so the simplefb
+			 * image is not skewed.
+			 */
+			reg = <0 0x9d400000 0 (1080 * 2160 * 4)>;
+			width = <1080>;
+			height = <2160>;
+			stride = <4352>;
+			format = "a8r8g8b8";
+
+			/*
+			 * Keep the bootloader-enabled display stack (cont-splash at
+			 * 0x9d400000, stock size 0x2400000) alive so simplefb works
+			 * without clk_ignore_unused / pd_ignore_unused.
+			 */
+			assigned-clocks = <&mmcc MDSS_MDP_CLK>,
+					  <&mmcc MDSS_VSYNC_CLK>;
+			assigned-clock-rates = <300000000>,
+					       <19200000>;
+			clocks = <&mmcc MDSS_AHB_CLK>,
+				 <&mmcc MDSS_AXI_CLK>,
+				 <&mmcc MDSS_VSYNC_CLK>,
+				 <&mmcc MDSS_MDP_CLK>,
+				 <&mmcc BYTE0_CLK_SRC>,
+				 <&mmcc PCLK0_CLK_SRC>,
+				 <&mmcc MDSS_BYTE0_CLK>,
+				 <&mmcc MDSS_BYTE0_INTF_CLK>,
+				 <&mmcc MNOC_AHB_CLK>,
+				 <&mmcc MISC_AHB_CLK>,
+				 <&mmcc MDSS_PCLK0_CLK>,
+				 <&mmcc MDSS_ESC0_CLK>;
+			power-domains = <&rpmpd SDM660_VDDCX>, <&mmcc MDSS_GDSC>;
+		};
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+
+		/*
+		 * dmesg: "of_batterydata_get_best_profile: smartisan_oscar_atl
+		 * found"; stock DT profile: nom capacity 3500 mAh, max voltage
+		 * 4402.5 mV, fast-charge current 3500 mA, battery id 10 kOhm
+		 * (ATL pack; SCUD pack = 100 kOhm). healthd reports fc=3469000 uAh.
+		 */
+		/* live power_supply: charge_full_design 3469000 uAh, max_design 4402500 uV */
+		charge-full-design-microamp-hours = <3469000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4402500>;
+	};
+
+	vph_pwr: vph-pwr-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * Emulates the PM660L LCDB LDO + NCP rails that feed the TD4310 panel
+	 * (vddpos = LAB/LDO, vddneg = IBB/NCP). dmesg:
+	 * "LCDB module successfully registered! lcdb_en=1 ldo_voltage=5400mV
+	 *  ncp_voltage=5400mV bst_voltage=5500mV".
+	 */
+	lcdb_fixed: lcdb-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "lcdb";
+		regulator-min-microvolt = <5400000>;
+		regulator-max-microvolt = <5400000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_vol_down_default &key_smart_default>;
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+
+		/*
+		 * Dedicated Smartisan "Capsule" (One Step / 闪念胶囊) key.
+		 * Stock DTS uses input code 0x2fe (766), which has no name in
+		 * mainline input-event-codes.h (KEY_MAX = 0x2ff). Kept verbatim;
+		 * userspace needs a key remap (hwdb/keyd/Phosh) - TODO.
+		 */
+		key-smart {
+			label = "Smart key";
+			gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
+			linux,code = <0x2fe>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Contiguous splash / bootloader framebuffer: stock 0x2400000 */
+		framebuffer_mem: memory@9d400000 {
+			reg = <0x0 0x9d400000 0x0 0x2400000>;
+			label = "cont_splash_mem";
+			no-map;
+		};
+
+		/*
+		 * Stock DTB declares a default CMA of 0x2c00000 (43 MiB) with
+		 * alloc-ranges covering all RAM; needed by GPU/display/venus.
+		 */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x2c00000>;
+			linux,cma-default;
+		};
+
+		/*
+		 * TODO: stock keeps the GPU zap shader out of reserved-memory (PIL "a512_zap"
+		 * loads it from the secure region). athena/lavender reserve a small fixed
+		 * shared-dma-pool instead. Address below is inherited from the generic
+		 * sdm630.dtsi; verify against downstream dmesg on osborn.
+		 */
+		zap_shader_region: gpu@fc400000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfc400000 0x0 0x2000>;
+			no-map;
+		};
+
+		/* TODO: stock has an 8 MiB "logfs" partition; add ramoops/pstore here if a reserved RAM window is identified. */
+	};
+};
+
+/*
+ * Stock DTB: "removed_regions@85800000" covers 0x85800000..0x88f00000
+ * (contains qseecom secapp @0x86d00000, 0x2200000). The inherited qhee_code
+ * node is only 0x600000, so grow it to match the stock reservation.
+ * TODO: athena uses 0x5300000 here (up to mpss @0x8ac00000) - verify which
+ * size is right for osborn.
+ */
+&qhee_code {
+	reg = <0x0 0x85800000 0x0 0x3700000>;
+};
+
+&adreno_gpu {
+	status = "okay";
+};
+
+&adreno_gpu_zap {
+	firmware-name = "qcom/sdm660/osborn/a512_zap.mbn";
+	memory-region = <&zap_shader_region>;
+};
+
+&blsp1_uart2 {
+	status = "okay";
+};
+
+/*
+ * WCN3990 Bluetooth/FM.
+ * Live sysfs: /sys/bus/slimbus/devices/{btfmslim_slave,btfmslim_slave_ifd,sb-3}
+ * exist (stock actually drives BT/FM over SLIMbus, 15240000.slim), while
+ * uart c1af000.uart / ttyHS0 and platform device bt_wcn3990 also exist.
+ * Mainline hci_qca only supports the UART path (qcom,wcn3990-bt), so wire it
+ * here; SLIMbus has no mainline btfmslim driver (see GAPS.md). TODO: verify
+ * that the WCN3990 BT core is reachable over this UART on osborn.
+ * Supplies from stock bt_wcn3990: core = pm660_l9 (1.8 V), pa = pm660_l6
+ * (1.3 V), ldo = pm660_l19 (3.3 V), chip-pwd = pm660l_bob_pin1.
+ * TODO: mainline uses a "vddio-supply" for chip-pwd; bob pin1 vs l13a needs
+ * verification (lavender uses l13a, athena uses l9a).
+ */
+&blsp2_uart1 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		vddxo-supply = <&vreg_l9a_1p8>;
+		vddrf-supply = <&vreg_l6a_1p3>;
+		vddch0-supply = <&vreg_l19a_3p3>;
+		vddio-supply = <&vreg_l13a_1p8>;
+		max-speed = <3200000>;
+		firmware-name = "crnv21.bin";
+	};
+};
+
+/*
+ * I2C2: SMB1351 parallel charger (stock: float 4400 mV, recharge 100 mV,
+ * parallel-en polarity 1) + MAX98927 speaker amplifier (stock reset GPIO 43).
+ */
+&blsp_i2c2 {
+	status = "okay";
+
+	charger@1d {
+		compatible = "qcom,smb1351";
+		reg = <0x1d>;
+		monitored-battery = <&battery>;
+		power-supplies = <&pm660_charger>;
+	};
+
+	/* TODO: MAX98927 wiring into the sdm660-sndcard machine driver; live probe ok (ver 0x42) */
+	speaker_amp: audio-codec@3a {
+		compatible = "maxim,max98927";
+		reg = <0x3a>;
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+		interleave_mode = <1>;
+		#sound-dai-cells = <0>;
+		status = "okay";
+	};
+};
+
+/*
+ * I2C4: Synaptics TD4310 TDDI touch + NXU8010 RGBW ambient light sensor.
+ *
+ * Live: i2c-4 0x4b ("synaptics_dsx_i2c", fw ID 2778326, input1 "synaptics_dsx",
+ * IRQ GPIO 67 -> /sys/class/input/input1/attn, x-flip + y-flip). No separate
+ * reset GPIO in the stock DT node (the TDDI reset is shared with the panel
+ * on GPIO 53). Mainline uses the generic RMI4 I2C driver like athena-syna
+ * (which uses 0x70) and jason (0x20); address 0x4b is confirmed on osborn.
+ * TODO: verify that mainline rmi4-i2c binds/probes F01/F11 with the stock
+ * TD4310 firmware (downstream uses the Synaptics DSX TDDI driver stack);
+ * flip flags are handled by userspace touch calibration (libinput).
+ */
+&blsp_i2c4 {
+	status = "okay";
+
+	touchscreen@4b {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x4b>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		interrupts-extended = <&tlmm 67 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "ts-int";
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&ts_int_active>;
+		pinctrl-1 = <&ts_int_sleep>;
+
+		panel = <&panel>;
+
+		vio-supply = <&vreg_l11a_1p8>;
+		vdd-supply = <&lcdb_fixed>;
+		reset-gpios = <&tlmm 53 GPIO_ACTIVE_LOW>;
+
+		syna,reset-delay-ms = <220>;
+		syna,startup-delay-ms = <2000>;
+
+		rmi4-f01@1 {
+			reg = <0x01>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f11@11 {
+			reg = <0x11>;
+			syna,sensor-type = <1>;
+		};
+	};
+
+	/*
+	 * NXU8010 RGBW ambient light sensor, I2C 0x44 (live: 4-0044 nxu8010,
+	 * driver probes OK), vdd = pm660l_l3 (3.3 V). No mainline driver exists
+	 * (see GAPS.md); left disabled for now.
+	 *
+	 * light-sensor@44 {
+	 *	compatible = "nxp,nxu8010";
+	 *	reg = <0x44>;
+	 *	vdd-supply = <&vreg_l3b_3p3>;
+	 * };
+	 */
+};
+
+/*
+ * I2C6: NXP NQ-NCI NFC controller at 0x28.
+ * Stock pins: IRQ TLMM 28, VEN TLMM 29, FIRM TLMM 30, ESE-pwr TLMM 31,
+ * CLKREQ PM660L GPIO 4, 32 kHz refclk = BBCLK3.
+ * Live dmesg: "nq-nci 6-0028: nqx_probe: exit due to nfc not support".
+ * The node exists in the stock DT but NFC reports unsupported on this unit
+ * (no mainline driver for "qcom,nq-nci" either).
+ */
+&blsp_i2c6 {
+	status = "okay";
+
+	/*
+	 * nfc@28 {
+	 *	compatible = "nxp,nxp-nci-i2c";
+	 *	reg = <0x28>;
+	 *	interrupts-extended = <&tlmm 28 IRQ_TYPE_EDGE_FALLING>;
+	 *	enable-gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+	 *	firmware-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+	 * };
+	 */
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	vdd-supply = <&vreg_l1b_0p925>;
+	vdda-supply = <&vreg_l1a_1p225>;
+
+	/*
+	 * Tianma TD4310 TDDI panel, 1080x2160 (5.99", 68 x 136 mm), DSI0,
+	 * 4 lanes, video mode. Reset = TLMM GPIO 53, TE = TLMM GPIO 59.
+	 * Live: cmdline "mdss_mdp.panel=1:dsi:0:qcom,mdss_dsi_tm_td4310_fhd_video
+	 * :config0:1:none:cfg:single_dsi", dmesg "Panel Name = tianma td4310
+	 * 1080p video mode fhd dsi panel", timing "qcom,mdss_dsi_td4310_1080p_video",
+	 * lcd_id 11, fb0 1080x2160p-60.
+	 *
+	 * TODO: the mainline panel-synaptics-td4310 driver has no exact osborn
+	 * variant yet. "tianma,tl060fvms47-00" is the closest same-size
+	 * (1080x2160, 68x136 mm, tianma_td4310_init) variant; the stock
+	 * downstream panel uses different porches
+	 * (HFP 44 / HBP 18 / HSW 2, VFP 8 / VBP 33 / VSW 2, 60 Hz, pixel clock
+	 * ~151.2 MHz) and reset sequence <1 2 0 2 1 3> ms. Add a dedicated
+	 * compatible/variant before relying on this node.
+	 */
+	panel: panel@0 {
+		reg = <0>;
+		compatible = "tianma,tl060fvms47-00";
+
+		reset-gpios = <&tlmm 53 GPIO_ACTIVE_LOW>;
+		backlight = <&pm660l_wled>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&mdss_dsi_active &mdss_te_active>;
+		pinctrl-1 = <&mdss_dsi_sleep &mdss_te_sleep>;
+
+		/* panel-synaptics-td4310 supplies: vddio, vddneg, vddpos */
+		vddio-supply = <&vreg_l11a_1p8>;
+		vddneg-supply = <&lcdb_fixed>;
+		vddpos-supply = <&lcdb_fixed>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vcca-supply = <&vreg_l1b_0p925>;
+	status = "okay";
+};
+
+&mmss_smmu {
+	status = "okay";
+};
+
+&pm660_charger {
+	monitored-battery = <&battery>;
+	status = "okay";
+};
+
+&pm660_fg {
+	monitored-battery = <&battery>;
+	power-supplies = <&pm660_charger>;
+	status = "okay";
+};
+
+&pm660_rradc {
+	status = "okay";
+};
+
+/*
+ * PM660 haptics: stock uses LRA actuator, direct play, sine wave,
+ * wave-play-rate 0x109f (4255 us), vmax 0x9f1 mV, ilim 0x50 mA.
+ * TODO: vmax/ilim properties need checking against the mainline pmi8998
+ * haptics binding before adding them.
+ */
+&pm660_haptics {
+	qcom,actuator-type = <HAP_TYPE_LRA>;
+	qcom,play-mode = <HAP_PLAY_DIRECT>;
+	qcom,wave-shape = <HAP_WAVE_SINE>;
+	qcom,wave-play-rate-us = <4255>;
+	status = "okay";
+};
+
+&pm660l_gpios {
+	/*
+	 * Fingerprint sensor: FPC1020 (dmesg: "fpc1020_probe: ok",
+	 * "kernel detect fingerprint_id = *fpc*", input "uinput-fpc").
+	 * Stock DT pins: reset = TLMM GPIO 20, IRQ = TLMM GPIO 72,
+	 * power enable = PM660L GPIO 6, vdd_io = pm660_l13 (1.8 V).
+	 * No mainline fpc1020 driver exists; see GAPS.md.
+	 */
+};
+
+/*
+ * PM660L LPG drives the RGB notification LED through the TRILED block
+ * (live sysfs LEDs: "red", "green", "blue", sysfs max_brightness 255).
+ * Stock uses three LPG channels (downstream IDs 3,4,5 = red, green, blue).
+ * TODO: verify mainline channel numbers (reg 1..4, channels 0..2 feed
+ * TRILED red/green/blue) before enabling; keep disabled until then.
+ */
+&pm660l_lpg {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	qcom,power-source = <1>;
+	status = "disabled";
+
+	/*
+	 * multi-led {
+	 *	color = <LED_COLOR_ID_RGB>;
+	 *	function = LED_FUNCTION_STATUS;
+	 *
+	 *	#address-cells = <1>;
+	 *	#size-cells = <0>;
+	 *
+	 *	led@1 { reg = <1>; color = <LED_COLOR_ID_RED>; };
+	 *	led@2 { reg = <2>; color = <LED_COLOR_ID_GREEN>; };
+	 *	led@3 { reg = <3>; color = <LED_COLOR_ID_BLUE>; };
+	 * };
+	 */
+};
+
+/*
+ * PM660L flash LED controller. Live sysfs shows flash_0/1/2, torch_0/1/2 and
+ * switch_0/1 (hw-max 1000 mA flash, 150 mA torch).
+ * TODO: map the three LED channels / dual-tone flash properly before enabling.
+ */
+&pm660l_flash {
+	status = "disabled";
+};
+
+/* PM660L WLED backlight (stock: 800 kHz, 2 strings, max level 0xfff, hybrid dimming) */
+&pm660l_wled {
+	qcom,switching-freq = <800>;
+	qcom,current-limit-microamp = <20000>;
+	qcom,num-strings = <2>;
+	status = "okay";
+};
+
+&pm660l_codec {
+	vdd-cdc-io-supply = <&vreg_s4a_2p04>;
+	vdd-cdc-tx-rx-cx-supply = <&vreg_s4a_2p04>;
+	vdd-micbias-supply = <&vreg_l7b_3p125>;
+
+	qcom,micbias-lvl = <2600>;
+	qcom,micbias1-ext-cap;
+
+	status = "okay";
+};
+
+/*
+ * Power key = PM660 PON kpdpwr (KEY_POWER).
+ * "resin" on osborn is Volume Up (stock pon_2 linux,code 0x73 = KEY_VOLUMEUP);
+ * Volume Down is a TLMM GPIO key (gpio42) instead of the PMIC resin line.
+ */
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEUP>;
+	status = "okay";
+};
+
+&q6afedai {
+	dai@81 {
+		reg = <LPI_MI2S_RX_0>;
+		qcom,sd-lines = <0 1>;
+	};
+
+	dai@88 {
+		reg = <LPI_MI2S_TX_3>;
+		qcom,sd-lines = <0 1>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+};
+
+&lpass_codec {
+	status = "okay";
+};
+
+&qusb2phy0 {
+	vdd-supply = <&vreg_l1b_0p925>;
+	vdda-pll-supply = <&vreg_l10a_1p8>;
+	vdda-phy-dpdm-supply = <&vreg_l7b_3p125>;
+
+	status = "okay";
+};
+
+&remoteproc_mss {
+	firmware-name = "qcom/sdm660/osborn/mba.mbn", "qcom/sdm660/osborn/modem.mbn";
+	status = "okay";
+};
+
+&adsp_pil {
+	firmware-name = "qcom/sdm660/osborn/adsp.mbn";
+	status = "okay";
+};
+
+&venus {
+	firmware-name = "qcom/sdm660/osborn/venus.mbn";
+	status = "okay";
+};
+
+/*
+ * PM660 + PM660L RPM regulators. Values follow lavender (verified on
+ * SDM660 + PM660/PM660L phones); stock osborn ranges match, except L3B which
+ * stock describes as 1.7 - 3.6 V (same as athena), TBD which consumer needs 3.6.
+ */
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm660l-regulators";
+
+		vdd_s1-supply = <&vph_pwr>;
+		vdd_s2-supply = <&vph_pwr>;
+		vdd_s3_s4-supply = <&vph_pwr>;
+		vdd_s5-supply = <&vph_pwr>;
+		vdd_s6-supply = <&vph_pwr>;
+
+		vdd_l1_l9_l10-supply = <&vreg_s2b_1p05>;
+		vdd_l2-supply = <&vreg_bob>;
+		vdd_l3_l5_l7_l8-supply = <&vreg_bob>;
+		vdd_l4_l6-supply = <&vreg_bob>;
+		vdd_bob-supply = <&vph_pwr>;
+
+		vreg_bob: bob {
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3600000>;
+			regulator-enable-ramp-delay = <500>;
+		};
+
+		vreg_s1b_1p125: s1 {
+			regulator-min-microvolt = <1125000>;
+			regulator-max-microvolt = <1125000>;
+			regulator-enable-ramp-delay = <200>;
+		};
+
+		vreg_s2b_1p05: s2 {
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-enable-ramp-delay = <200>;
+		};
+
+		/* LDOs */
+		vreg_l1b_0p925: l1 {
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <925000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		/* SDHCI 3.3V signal doesn't seem to be supported. */
+		vreg_l2b_2p95: l2 {
+			regulator-min-microvolt = <1648000>;
+			regulator-max-microvolt = <3100000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l3b_3p3: l3 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <3600000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+			regulator-always-on;
+		};
+
+		vreg_l4b_2p95: l4 {
+			regulator-min-microvolt = <2944000>;
+			regulator-max-microvolt = <2952000>;
+			regulator-enable-ramp-delay = <250>;
+
+			regulator-min-microamp = <200>;
+			regulator-max-microamp = <600000>;
+			regulator-system-load = <570000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l5b_2p95: l5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <3328000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l7b_3p125: l7 {
+			regulator-min-microvolt = <2700000>;
+			regulator-max-microvolt = <3125000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l8b_3p3: l8 {
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3400000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,rpm-pm660-regulators";
+
+		vdd_s1-supply = <&vph_pwr>;
+		vdd_s2-supply = <&vph_pwr>;
+		vdd_s3-supply = <&vph_pwr>;
+		vdd_s4-supply = <&vph_pwr>;
+		vdd_s5-supply = <&vph_pwr>;
+		vdd_s6-supply = <&vph_pwr>;
+
+		vdd_l1_l6_l7-supply = <&vreg_s5a_1p35>;
+		vdd_l2_l3-supply = <&vreg_s2b_1p05>;
+		vdd_l5-supply = <&vreg_s2b_1p05>;
+		vdd_l8_l9_l10_l11_l12_l13_l14-supply = <&vreg_s4a_2p04>;
+		vdd_l15_l16_l17_l18_l19-supply = <&vreg_bob>;
+
+		/*
+		 * S1A (FTAPC0), S2A (FTAPC1), S3A (HFAPC1) are managed by the
+		 * CPRh and OSM hardware automatically.
+		 */
+
+		vreg_s4a_2p04: s4 {
+			regulator-min-microvolt = <1805000>;
+			regulator-max-microvolt = <2040000>;
+			regulator-enable-ramp-delay = <200>;
+			regulator-always-on;
+		};
+
+		vreg_s5a_1p35: s5 {
+			regulator-min-microvolt = <1224000>;
+			regulator-max-microvolt = <1350000>;
+			regulator-enable-ramp-delay = <200>;
+		};
+
+		vreg_s6a_0p87: s6 {
+			regulator-min-microvolt = <504000>;
+			regulator-max-microvolt = <992000>;
+			regulator-enable-ramp-delay = <150>;
+		};
+
+		/* LDOs */
+		vreg_l1a_1p225: l1 {
+			regulator-min-microvolt = <1150000>;
+			regulator-max-microvolt = <1250000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l2a_1p0: l2 {
+			regulator-min-microvolt = <950000>;
+			regulator-max-microvolt = <1010000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l3a_1p0: l3 {
+			regulator-min-microvolt = <950000>;
+			regulator-max-microvolt = <1010000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l5a_0p848: l5 {
+			regulator-min-microvolt = <525000>;
+			regulator-max-microvolt = <950000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l6a_1p3: l6 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1370000>;
+			regulator-allow-set-load;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l7a_1p2: l7 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l8a_1p8: l8 {
+			regulator-min-microvolt = <1750000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-system-load = <325000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l9a_1p8: l9 {
+			regulator-min-microvolt = <1750000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l10a_1p8: l10 {
+			regulator-min-microvolt = <1780000>;
+			regulator-max-microvolt = <1950000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+			regulator-system-load = <14000>;
+		};
+
+		vreg_l11a_1p8: l11 {
+			regulator-min-microvolt = <1780000>;
+			regulator-max-microvolt = <1950000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l12a_1p8: l12 {
+			regulator-min-microvolt = <1780000>;
+			regulator-max-microvolt = <1950000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		/* This gives power to the LPDDR4: never turn it off! */
+		vreg_l13a_1p8: l13 {
+			regulator-min-microvolt = <1780000>;
+			regulator-max-microvolt = <1950000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		vreg_l14a_1p8: l14 {
+			regulator-min-microvolt = <1710000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l15a_1p8: l15 {
+			regulator-min-microvolt = <1650000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l16a_2p7: l16 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-always-on;
+		};
+
+		vreg_l17a_1p8: l17 {
+			regulator-min-microvolt = <1648000>;
+			regulator-max-microvolt = <2952000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		/* stock also describes L18A as fixed 1.8 V; no known consumer yet */
+		vreg_l18a_1p8: l18 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-enable-ramp-delay = <250>;
+		};
+
+		vreg_l19a_3p3: l19 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3400000>;
+			regulator-enable-ramp-delay = <250>;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+/*
+ * eMMC 5.1 on SDHCI1 (0xc0c4000, "bootdevice=c0c4000.sdhci"), 8-bit,
+ * non-removable. Stock: vdd = pm660l_l4 (2.95 V), vdd-io = pm660_l8 (1.8 V),
+ * large-address-bus, ICE. No microSD slot: stock SDHCI2 is disabled.
+ */
+&sdhc_1 {
+	status = "okay";
+	supports-cqe;
+
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	mmc-hs400-enhanced-strobe;
+
+	vmmc-supply = <&vreg_l4b_2p95>;
+	vqmmc-supply = <&vreg_l8a_1p8>;
+};
+
+/*
+ * Audio: PM660L analog codec (handset/headset/mic) + LPASS digital codec.
+ * Live: sound card 0 "sdm660-snd-card-skush"; PM660L MBHC with USB-C analog
+ * audio enabled (wcd_mbhc_start: usbc analog enabled); loudspeaker driven by
+ * the external MAX98927 amplifier on I2C2 (device version 0x42, board_id 7,
+ * reset GPIO 43, WSA8810 nodes disabled in stock DT).
+ * TODO: add the max98927 DAI link / routing (see GAPS.md).
+ */
+&sound {
+	compatible = "qcom,sdm660-sndcard";
+	model = "Smartisan Nut Pro 2";
+
+	pinctrl-0 = <&cdc_pdm_default>,
+		    <&cdc_dmic_default>;
+	pinctrl-names = "default";
+
+	audio-routing = "PDM_RX1", "Digital PDM_RX1",
+			"PDM_RX2", "Digital PDM_RX2",
+			"PDM_RX3", "Digital PDM_RX3",
+			"Digital LPASS_PDM_TX", "PDM_TX",
+			"AMIC1", "MIC BIAS External1",
+			"AMIC2", "MIC BIAS External2";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	int0-mi2s-dai-link {
+		link-name = "Internal MI2S Playback";
+
+		cpu {
+			sound-dai = <&q6afedai LPI_MI2S_RX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&pm660l_codec 0>,
+				    <&lpass_codec 0>;
+		};
+	};
+
+	int3-mi2s-dai-link {
+		link-name = "Internal MI2S Capture";
+
+		cpu {
+			sound-dai = <&q6afedai LPI_MI2S_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&pm660l_codec 1>,
+				    <&lpass_codec 1>;
+		};
+	};
+
+	/*
+	 * TODO: speaker playback link through max98927 (stock uses
+	 * "max98927-codec" plus PM660L analog codec + WSA path disabled).
+	 * Needs a machine-driver quirk / DAI link:
+	 *
+	 * spk-dai-link {
+	 *	link-name = "Speaker";
+	 *	cpu { sound-dai = <&q6afedai PRIMARY_MI2S_RX>; };
+	 *	platform { sound-dai = <&q6routing>; };
+	 *	codec { sound-dai = <&speaker_amp>; };
+	 * };
+	 */
+};
+
+&tlmm {
+	gpio-reserved-ranges = <8 4>;
+
+	key_vol_down_default: key-vol-down-default-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	key_smart_default: key-smart-default-state {
+		pins = "gpio44";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/* Panel / TDDI reset, TLMM GPIO 53 (shared by panel and touch) */
+	mdss_dsi_active: mdss-dsi-active-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdss_dsi_sleep: mdss-dsi-sleep-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* TE input from panel, TLMM GPIO 59 */
+	mdss_te_active: mdss-te-active-state {
+		pins = "gpio59";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdss_te_sleep: mdss-te-sleep-state {
+		pins = "gpio59";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* Touch IRQ, TLMM GPIO 67 */
+	ts_int_active: ts-int-active-state {
+		pins = "gpio67";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_int_sleep: ts-int-sleep-state {
+		pins = "gpio67";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+/*
+ * USB 2.0 only (stock dwc3 maximum-speed = "high-speed"), peripheral mode.
+ * Stock uses the PM660 USB-PD PHY (usb-pdphy@1700) as extcon for Type-C role
+ * detection; mainline has no pm660 pdphy/extcon wiring yet, so like athena
+ * this draft has no extcon (peripheral-only gadget mode).
+ * TODO: add Type-C role switching / extcon once available.
+ */
+&usb3 {
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb3_dwc3 {
+	maximum-speed = "high-speed";
+	phys = <&qusb2phy0>;
+	phy-names = "usb2-phy";
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+/*
+ * WCN3990 WLAN (PCIe/ICNSS @0x18800000). Live: "icnss: WLAN FW is ready",
+ * wlan0 up (fw 5.1.0.70F, MAC <WLAN_MAC>). Supplies match stock icnss
+ * node: 0.8 V cx/mx = pm660_l5, 1.8 V xo = pm660_l9 (pin ctrl), 1.3 V rfa =
+ * pm660_l6 (pin ctrl), 3.3 V ch0 = pm660_l19 (pin ctrl). The stock DT uses
+ * the *_pin_ctrl variants for L6/L9/L19; this draft follows lavender's
+ * regular-rail binding (TODO: switch to pin-ctrl nodes if RPM votes fail).
+ * TODO: BDF/calibration variant name for osborn is unknown ("smartisan_osborn"
+ * is a placeholder); MSA memory at 0x85700000 (1 MiB) matches stock DTB.
+ */
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l5a_0p848>;
+	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
+
+	qcom,ath10k-calibration-variant = "smartisan_osborn";
+
+	status = "okay";
+};

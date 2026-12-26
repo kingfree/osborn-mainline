@@ -1,0 +1,22 @@
+camss fixes in ~/osborn-build/linux (module qcom-camss only, no Image/DTB change):
+
+1) drivers/media/platform/qcom/camss/camss.c - allocate ISPIF for CAMSS_660
+   (sdm660 resources reference ispif_res_660, but probe only allocated ispif
+   for 8x16/8x39/8x53/8x96 -> CSID was linked directly to VFE, no ISPIF):
+@@ camss_probe()
+ 	if (camss->res->version == CAMSS_8x16 ||
+ 	    camss->res->version == CAMSS_8x39 ||
+ 	    camss->res->version == CAMSS_8x53 ||
+-	    camss->res->version == CAMSS_8x96) {
++	    camss->res->version == CAMSS_8x96 ||
++	    camss->res->version == CAMSS_660) {
+ 		camss->ispif = devm_kzalloc_objs(dev, *camss->ispif, 1);
+
+2) drivers/media/platform/qcom/camss/camss-vfe.c - do not pass NULL genpd_link
+   to device_link_del() in vfe_pm_domain_off() (NULL deref in device_link_put_kref
+   during video_unprepare_streaming when VFE genpd is attached but no link exists);
+   also reject IS_ERR() from device_link_add() in vfe_pm_domain_on().
+
+Artifact: qcom-camss.ko.zst (both fixes, sha256 e10729b3ead14531beaaba62b0c3b897ee366645fc6e627afe9a41d4bd6aa880)
+Target on phone: /lib/modules/7.4.0-sdm660/kernel/drivers/media/platform/qcom/camss/qcom-camss.ko.zst
+(needs reboot to load; rmmod of loaded qcom-camss fails with "in use").

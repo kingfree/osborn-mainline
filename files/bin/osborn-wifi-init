@@ -1,0 +1,20 @@
+#!/bin/bash
+# /usr/local/bin/osborn-wifi-init
+# Bring up the WLAN remoteproc and wait for wlan0 (called by osborn-wifi-init.service).
+systemctl start pd-mapper tqftpserv rmtfs diag-router
+modprobe -q ath10k_snoc || true
+rproc=
+for d in /sys/class/remoteproc/remoteproc*; do
+  grep -q 4080000.remoteproc "$d/name" 2>/dev/null && rproc=$d && break
+done
+[ -n "$rproc" ] || exit 0
+if [ "$(cat "$rproc/state")" != running ]; then echo start > "$rproc/state"; fi
+for i in $(seq 1 60); do [ -d /sys/class/net/wlan0 ] && break; sleep 0.2; done
+if [ -d /sys/class/net/wlan0 ]; then
+  rfkill unblock wifi 2>/dev/null || true
+  iw dev wlan0 set power_save off 2>/dev/null || true
+  echo OSBORN_WIFI_WLAN0_READY
+else
+  echo OSBORN_WIFI_NO_WLAN0
+  exit 1
+fi

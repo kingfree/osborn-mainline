@@ -1,0 +1,13 @@
+[Unit]
+Description=Initialise osborn WCN3990 WiFi (WLAN remoteproc + QRTR helper services)
+After=local-fs.target pd-mapper.service tqftpserv.service rmtfs.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/osborn-wifi-init
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

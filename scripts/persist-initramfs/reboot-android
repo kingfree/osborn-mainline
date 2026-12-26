@@ -1,0 +1,21 @@
+#!/bin/sh
+# Reboot back to Android instead of landing in the 900E ramdump loader.
+# Reproduces what downstream drivers/power/reset/msm-poweroff.c does for a
+# plain "reboot": write IMEM restart_reason = 0x77665501, clear the abnormal
+# reset / memory-capture cookies, then hard-reset via PS_HOLD (cold reset)
+# rather than PSCI SYSTEM_RESET (warm reset).
+echo "== before =="; physmem imem
+/init log-once 2>/dev/null || true
+sync
+physmem w 0x146bf01c 0            # UEFI_RAM_DUMP_MAGIC / MemoryCaptureMode = 0
+physmem w 0x146bf024 0            # ABNORMAL_RESET_OCCURRED = 0
+physmem w 0x146bf65c 0x77665501   # restart_reason = plain reboot (normal boot)
+physmem w 0x01fd3000 0            # TCSR_BOOT_MISC_DETECT: clear dload/minidump bits
+sync
+echo "== after =="; physmem imem
+echo "PS_HOLD=0 -> hard reset"
+physmem w 0x10ac000 0
+# If the PS_HOLD write did not reset the SoC, fall through to PSCI reset.
+sleep 2
+echo "PS_HOLD did not reset; falling back to busybox reboot (PSCI SYSTEM_RESET -> may hit 900E)"
+reboot -f
