@@ -16,7 +16,7 @@
 | 显示 | ✅ | DSI 面板 TD4310（`tianma,tl060fvms47-00`），msm DRM，1080x2160@60 |
 | 触控 | ✅ | Synaptics RMI4（`rmi_i2c`，`Synaptics OSBORN`）/dev/input |
 | GPU | ✅ | Adreno 512（freedreno FD512，Mesa 26.3.3），需 `a512_zap.mbn` + `gpio-shared-proxy` |
-| 桌面 | ✅ | Hyprland 0.57.2 + Omarchy 4.5.0 + OmaMobile Shell 0.2.181（scale=3 → 360×720） |
+| 桌面 | ✅ | **纯 Omarchy 4.5.0 桌面**（Hyprland + quickshell Omarchy shell + bar/dock/notifications，scale 2 → 540×1080；OmaMobile 已停用，见 docs/13）；此前为 Omarchy + OmaMobile Shell |
 | Wi‑Fi | ✅ | WCN3990 / ath10k_snoc：原厂 modem 固件 + QRTR 用户态（pd-mapper/tqftpserv/rmtfs/diag-router）+ 自制 `board-2.bin` + 修改 `firmware-5.bin` 特性位（扫描不再崩） |
 | 音频 | 🟡 | 听筒播放 + 内置麦克风通过 PipeWire/UCM2 可用；**外放扬声器（MAX98927）尚未接通**（调研完成，需要 DAI link + 刷 DTB） |
 | 中文环境 | ✅ | 系统 locale、Noto CJK；**wvkbd 屏幕键盘 + fcitx5 拼音在 GTK / foot / OmaMobile 搜索框均出候选**（left Smart key 短按开关键盘、长按切换中英文，见 docs/12）；OmaMobile 自绘界面仍部分英文 |
@@ -43,6 +43,7 @@ docs/                       可复现步骤与踩坑记录
   10-stability-pitfalls.md  卡死现象、硬复位、常见坑
   11-upstream-contribution.md  上游贡献格式研究与提交清单
   12-wvkbd-smartkey.md     wvkbd 屏幕键盘 + fcitx5 触屏拼音 + 左侧胶囊键快捷键
+  13-omarchy-desktop.md    去掉 OmaMobile、只保留纯 Omarchy 桌面（scale 2、壁纸、回退）
   99-status-todo.md         未完成事项
 files/                      手机上实际使用的设备树、UCM、systemd、dotfiles、OpenCode 配置
 scripts/                    签名、EDL 刷写、initramfs、Wi-Fi 初始化、主机代理等脚本
