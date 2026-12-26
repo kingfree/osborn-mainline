@@ -1,5 +1,5 @@
 #!/bin/bash
-# osborn-rotate [toggle|portrait|landscape|left|right|status]
+# osborn-rotate [normal|right|inverted|left|90|180|270|toggle|status]
 # Rotate the DSI panel on the Smartisan Nut Pro 2 (osborn): updates the Hyprland
 # monitor transform in ~/.config/hypr/monitors.lua (persists across sessions)
 # and reloads Hyprland live. wvkbd automatically switches portrait/landscape
@@ -17,20 +17,22 @@ cur() {
 action="${1:-toggle}"
 c="$(cur)"; [ -n "$c" ] || c=0
 case "$action" in
-  toggle)      if [ "$c" = "0" ]; then t=1; else t=0; fi ;;
-  portrait|normal|0) t=0 ;;
-  landscape|1) t=1 ;;
-  left)        t=3 ;;
-  right)       t=1 ;;
-  status)      echo "$c"; exit 0 ;;
-  *) echo "usage: $0 [toggle|portrait|landscape|left|right|status]" >&2; exit 2 ;;
+  toggle)          if [ "$c" = "0" ]; then t=1; else t=0; fi ;;
+  normal|portrait|0)   t=0 ;;
+  right|landscape|90|1) t=1 ;;
+  inverted|upside-down|180|2) t=2 ;;
+  left|270|3)          t=3 ;;
+  status)          echo "$c"; exit 0 ;;
+  *) echo "usage: $0 [normal|right|inverted|left|90|180|270|toggle|status]" >&2; exit 2 ;;
 esac
 python3 - "$F" "$t" <<'PY'
 import re, sys
 path, t = sys.argv[1], int(sys.argv[2])
 s = open(path, encoding="utf-8").read()
 nl = chr(10)
-lines = s.split(nl)
+lines = [l for l in s.split(nl)
+         if not l.startswith("hl.config({ input = { touchdevice = { transform =")
+         and not l.startswith("-- osborn-rotate: rotate touchscreen input")]
 done = False
 for i, line in enumerate(lines):
     m = re.match(r'^(hl\.monitor\(\{\s*)(.*?)(\s*\})', line)
@@ -40,8 +42,18 @@ for i, line in enumerate(lines):
         done = True
 if not done:
     sys.exit("monitor line not found in " + path)
+# Touchscreen calibration: libinput applies its matrix before Hyprland maps
+# normalized touch coords to the (rotated) logical monitor, so the input
+# transform must be the inverse of the output transform: (4 - t) % 4.
+tt = (4 - t) % 4
+while lines and lines[-1] == "":
+    lines.pop()
+lines.append("-- osborn-rotate: rotate touchscreen input with the panel (inverse of output transform)")
+lines.append("hl.config({ input = { touchdevice = { transform = %d } } })" % tt)
+lines.append("")
 open(path, "w", encoding="utf-8").write(nl.join(lines))
 PY
+
 
 chown osborn:osborn "$F" 2>/dev/null || true
 R env HYPRLAND_INSTANCE_SIGNATURE="$(hsig)" hyprctl reload >/dev/null 2>&1 || true

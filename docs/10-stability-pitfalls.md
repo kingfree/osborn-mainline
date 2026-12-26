@@ -1,5 +1,7 @@
 # 10 · 稳定性观察与常见坑
 
+> 整机硬卡死的全面调研、根因排序、日志采集手段（watchdog/NMI、ramoops、USB ACM console）与压测实验见 `research/kernel-hang-research.md`。
+
 ## 卡死现象与硬复位
 
 本次遇到过多次「手机失联」：
