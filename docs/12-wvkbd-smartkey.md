@@ -112,4 +112,4 @@ osborn-rotate status      # 打印当前 transform
 - OmaMobile 的 `omamobile.keyboard` 插件/`omamobile-osk-guard` 仍存在，但 squeekboard 已不启动；`sm.puri.OSK0` 调用会无害失败。
 - 缩放（scale 2.5×/2.25×）尚未尝试；改 `~/.config/hypr/monitors.lua` 或 `hyprctl keyword monitor` 即可实验。
 - 想让拼音候选条固定在上方或调整候选字号：可调 fcitx5 classicui 主题/字号（`~/.config/fcitx5/conf/classicui.conf`）或修改 wvkbd `--fn` 字号。
-- 更好用的屏幕键盘调研见 `docs/12` 后续补充 / `research/`（如用 Squeekboard fork、Maliit、滑行输入等替代方案评估）。
+- 更好用的屏幕键盘调研见 `research/screen-keyboard-research.md`：结论是继续基于 wvkbd 自改（先变基上游 v0.21.1），移植 wvkbd-ipad 的空格触控板/长按/浮动拖动与 wvkbd-touch-drag 的拖动柄/缩放；中期关注 omarchy-osk（Rust，目前仅 x86_64）的 fcitx5 D-Bus 自动弹收思路。
