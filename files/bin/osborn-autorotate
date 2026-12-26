@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+# /usr/local/bin/osborn-autorotate
+# 坚果 Pro 2 (osborn) 自动旋转守护进程：
+#   iio-sensor-proxy (系统总线 net.hadess.SensorProxy)
+#     -> 去抖/稳定窗口 -> 复用 /usr/local/bin/osborn-rotate
+# 用法:
+#   osborn-autorotate                 # 前台运行（systemd 用）
+#   osborn-autorotate lock|unlock     # 临时锁定/恢复自动旋转（/run/osborn-autorotate.lock）
+#   osborn-autorotate status          # 查看锁定状态与当前 transform
+import argparse
+import glob
+import os
+import subprocess
+import signal
+import sys
+
+import gi
+gi.require_version('Gio', '2.0')
+gi.require_version('GLibUnix', '2.0')
+from gi.repository import Gio, GLib, GLibUnix
+
+NAME = 'net.hadess.SensorProxy'
+PATH = '/net/hadess/SensorProxy'
+IFACE = 'net.hadess.SensorProxy'
+ROTATE = os.environ.get('OSBORN_ROTATE', '/usr/local/bin/osborn-rotate')
+HYPR_DIR = os.environ.get('OSBORN_HYPR_DIR', '/run/user/1001/hypr')
+LOCK = os.environ.get('OSBORN_AUTOROTATE_LOCK', '/run/osborn-autorotate.lock')
+STABLE_SECONDS = 1.5      # 方向需连续保持这么久才触发
+POLL_HYPRLAND_SECONDS = 5 # Hyprland 会话尚未就绪时的重试间隔
+ACCEL_HZ = 20             # 采样率上限（qcom_smgr 默认用传感器最高 ODR，耗电）
+
+# iio-sensor-proxy 方向 -> (osborn-rotate 参数, Hyprland transform)
+# 与 omamobile-autorotate / iio-hyprland 一致: normal 0, left-up 1, bottom-up 2, right-up 3
+# 若实测方向与物理姿态不符（例如竖握却报 left-up），只需重排本表（见报告校准步骤）。
+ORIENT = {
+    'normal':    ('normal',   0),
+    'left-up':   ('right',    1),
+    'bottom-up': ('inverted', 2),
+    'right-up':  ('left',     3),
+}
+
+
+def log(msg):
+    print(f'osborn-autorotate: {msg}', file=sys.stderr, flush=True)
+
+
+def hyprland_ready():
+    return bool(glob.glob(os.path.join(HYPR_DIR, '*')))
+
+
+def rotate_cmd(*args, timeout=8):
+    try:
+        return subprocess.run([ROTATE, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f'{ROTATE} {args}: {e}')
+        return None
+
+
+def current_transform():
+    if not hyprland_ready():
+        return None
+    r = rotate_cmd('status')
+    if r is None or r.returncode != 0:
+        return None
+    try:
+        return int(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+
+
+def cap_sampling_rate(hz=ACCEL_HZ):
+    for dev in glob.glob('/sys/bus/iio/devices/iio:device*'):
+        try:
+            with open(os.path.join(dev, 'name')) as f:
+                if f.read().strip() != 'qcom-smgr-accel':
+                    continue
+            for attr in ('in_accel_sampling_frequency', 'sampling_frequency'):
+                p = os.path.join(dev, attr)
+                if os.path.exists(p):
+                    with open(p, 'w') as f:
+                        f.write(str(hz))
+                    log(f'采样率 {p} = {hz} Hz')
+        except OSError as e:
+            log(f'设置采样率失败 {dev}: {e}')
+
+
+class Rotator:
+    def __init__(self, args):
+        self.stable = args.stable
+        self.dry_run = args.dry_run
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.proxy = Gio.DBusProxy.new_sync(
+            self.bus, Gio.DBusProxyFlags.NONE, None, NAME, PATH, IFACE, None)
+        self.proxy.connect('g-properties-changed', self._on_props)
+        self.proxy.connect('g-name-owner-notify', lambda *_: self._on_owner())
+        self.claimed = False
+        self.locked = os.path.exists(LOCK)
+        self.orientation = self._prop('AccelerometerOrientation')
+        self.last_set = current_transform()   # 守护进程启动时的当前 transform
+        self.suppressed = None   # 手动改过屏幕后，暂停自动旋转直到设备转到别的方向
+        self.pending = None
+        self.timer = 0
+        self.lock_mon = Gio.File.new_for_path(LOCK).monitor_file(
+            Gio.FileMonitorFlags.NONE, None)
+        self.lock_mon.connect('changed', lambda *_: self._on_lock())
+
+    # ---- D-Bus helpers -------------------------------------------------
+    def _prop(self, name):
+        v = self.proxy.get_cached_property(name)
+        return v.unpack() if v is not None else None
+
+    def _call(self, method):
+        try:
+            self.proxy.call_sync(method, None, Gio.DBusCallFlags.NONE, 5000, None)
+            return True
+        except GLib.Error as e:
+            log(f'{method}: {e.message}')
+            return False
+
+    def _on_owner(self):
+        if not self.proxy.get_name_owner():
+            self.claimed = False
+            return
+        if self._prop('HasAccelerometer') and not self.locked:
+            self._claim()
+
+    def _claim(self):
+        if self.claimed:
+            return
+        if not self._prop('HasAccelerometer'):
+            log('iio-sensor-proxy 报告没有加速度计')
+            return
+        if not self.dry_run:
+            cap_sampling_rate()
+        self.claimed = self._call('ClaimAccelerometer')
+        if self.claimed:
+            log('已 ClaimAccelerometer')
+            self._observe(self._prop('AccelerometerOrientation'))
+
+    def _release(self):
+        if self.claimed and self._call('ReleaseAccelerometer'):
+            self.claimed = False
+            log('已 ReleaseAccelerometer（锁定）')
+        self._cancel()
+
+    # ---- 锁 & 属性变化 ---------------------------------------------------
+    def _on_lock(self):
+        locked = os.path.exists(LOCK)
+        if locked == self.locked:
+            return
+        self.locked = locked
+        if locked:
+            self._release()
+        else:
+            log('解锁自动旋转')
+            self._claim()
+
+    def _on_props(self, _proxy, changed, _invalidated):
+        changed = changed.unpack()
+        if 'AccelerometerOrientation' in changed:
+            self.orientation = changed['AccelerometerOrientation']
+            if self.claimed and not self.locked:
+                self._observe(self.orientation)
+        if 'HasAccelerometer' in changed and changed['HasAccelerometer']:
+            self._on_owner()
+
+    # ---- 去抖 / 稳定窗口 -------------------------------------------------
+    def _cancel(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        self.pending = None
+
+    def _observe(self, orientation):
+        if orientation not in ORIENT:
+            log(f'忽略方向 {orientation!r}')
+            self._cancel()
+            return
+        if self.suppressed and orientation != self.suppressed:
+            log(f'方向变为 {orientation}，解除手动暂停')
+            self.suppressed = None
+        if self.suppressed == orientation:
+            return  # 停留在用户手动设置时的姿态：不抢回
+        self._cancel()
+        self.pending = orientation
+        self.timer = GLib.timeout_add(int(self.stable * 1000), self._commit)
+
+    def _commit(self):
+        self.timer = 0
+        orientation = self.pending
+        if not orientation or self.locked or not self.claimed:
+            return False
+        if orientation not in ORIENT or self.orientation != orientation:
+            return False
+        if self.suppressed == orientation:
+            return False
+        action, want = ORIENT[orientation]
+        cur = current_transform()
+        if cur is None:
+            # Hyprland 还没起来（自动登录/加载配置中），稍后再试
+            self.timer = GLib.timeout_add_seconds(POLL_HYPRLAND_SECONDS, self._commit)
+            return False
+        if self.last_set is not None and cur != self.last_set:
+            # 当前 transform 不是本守护进程上次设置的 -> 用户手动旋转过（osborn-rotate / wvkbd ↻）
+            self.last_set = cur
+            if cur != want:
+                self.suppressed = orientation
+                log(f'检测到手动旋转 (当前 transform={cur})，暂停自动旋转直到设备转向其它方向')
+                return False
+        if cur == want:
+            self.last_set = want
+            return False
+        log(f'方向 {orientation} 稳定 {self.stable:g}s -> osborn-rotate {action} (transform {want})')
+        if self.dry_run:
+            self.last_set = want
+            return False
+        r = rotate_cmd(action)
+        if r is not None and r.returncode == 0:
+            self.last_set = want
+        else:
+            log(f'osborn-rotate 失败: {r.stderr.strip() if r else "timeout"}')
+        return False
+
+
+def ctl(cmd):
+    if cmd == 'lock':
+        open(LOCK, 'w').close()
+        print('osborn-autorotate: 已锁定（屏幕保持当前方向）')
+    elif cmd == 'unlock':
+        try:
+            os.unlink(LOCK)
+        except FileNotFoundError:
+            pass
+        print('osborn-autorotate: 已解锁（恢复自动旋转）')
+    elif cmd == 'status':
+        state = 'locked' if os.path.exists(LOCK) else 'auto'
+        print(f'lock={state} transform={current_transform()}')
+    else:
+        raise SystemExit(f'unknown command {cmd}')
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--stable', type=float, default=STABLE_SECONDS,
+                    help='方向需稳定的秒数（默认 %(default)s）')
+    ap.add_argument('--dry-run', action='store_true', help='只打印不调用 osborn-rotate')
+    args = ap.parse_args(argv)
+    rot = Rotator(args)
+    if rot.locked:
+        log('锁定文件存在：暂不自动旋转')
+    elif rot._prop('HasAccelerometer'):
+        rot._claim()
+    loop = GLib.MainLoop()
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
+    loop.run()
+    return 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] in ('lock', 'unlock', 'status'):
+        ctl(sys.argv[1])
+    else:
+        sys.exit(main())
