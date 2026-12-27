@@ -97,3 +97,28 @@ Unable to handle kernel NULL pointer dereference at virtual address 000000000000
 - `images/kx_recovery_e1p2.img` `6185ea96…`：坏的内核 #4（不要用；当前 p10 上）
 - `backup/p10-d828ca05-kx_recovery_cam.img`：刷机前 p10（原始运行镜像 `d828ca05…`）
 - 重签密钥：AOSP 公开 testkey 重新下载校验（用旧 cmdline+原 DTB 重签可逐字节复现 `d828ca05…`）
+
+
+## 7. 2026-12-27 恢复 + 根因缩小：不是 eMMC/CQE，而是「内存压力 + msm/桌面」下 CPU 静默冻结
+
+### 7.1 恢复与部署
+- `kernel-fix/edl_flash_kernel.py`：一步式 EDL 救援（Sahara 上传 loader，处理 0x12 READ_DATA64 → 同一会话 Firehose 配置 `ZLPAwareHost="0"` → 刷 p10 + misc BCB → 回读 SHA256 → power reset）。成功刷回 kernel #2+E1，随后 `deploy_fixed_kernel.sh` 部署了 kernel #5 + 全量重编模块树（7.4.0-sdm660 #5）。
+- netconsole（wlan0，普通上下文）验证可用；panic 上下文下 wlan0 与 usb0 都发不出（受控 sysrq crash 验证）；`pstore_blk` best_effort 在 panic（irqs_disabled）下被内核拒绝；ramoops 不跨重启。
+
+### 7.2 新诊断方法（不靠 panic 输出）
+- 关闭所有 panic 触发器（`panic_on_oops/panic_on_rcu_stall/panic_on_warn=0`、`nmi_watchdog=0`、`hardlockup_panic=softlockup_panic=hung_task_panic=0`），用 `systemd-run -p CPUAffinity=N` 给 8 个 CPU 各挂一个独立看门狗（`kernel-fix/hw.sh`）：到期把 `/sys/kernel/tracing/trace` 经 TCP 发到主机 192.168.0.10:7777，再 `echo b > /proc/sysrq-trigger` 自动重启（/tmp 上的 nohup 会随 SSH session 消失，必须用 systemd-run）。
+- 事件追踪（sched_switch/irq/softirq/mmc/block）+ 函数追踪（`current_tracer=function`，全 CPU 时 buffer 1024KB/cpu）；注意内存压力下先落盘会卡住，要先发 TCP。
+
+### 7.3 现场结论
+- 卡死时：某个 CPU（多次为 CPU3，也见 CPU1/CPU2）在普通内核代码里**瞬间静默停住**：IRQ 是开的、4ms 定时器中断原本规律，之后既无 oops/panic 文本，也不再响应任何 IRQ/IPI/伪 NMI。函数级现场：`dd` 在 tmpfs 写路径的 `__folio_batch_add_and_move <- folio_add_lru`；`kcompactd0` 在 `copy_highpage <- folio_mc_copy <- migrate_folio`；ext4 写路径的 `up_write <- ext4_da_map_blocks`；另一次是 `sched_switch → dd` 之后立刻无声。
+- 其余 CPU 随后卡在 `smp_call_function_many_cond`（sshd-auth 的 seccomp BPF JIT `kick_all_cpus_sync`、khugepaged 的 `lru_add_drain_all`、kcompactd 的 `invalidate_bh_lrus`），RCU stall → 22s 后 `panic_on_rcu_stall` + `panic=10` 自动重启（所以默认 sysctl 下会自己重启恢复）。
+- **触发条件是内存压力**，不是 eMMC/CQE：tmpfs 填到 ~2–2.5GB 即可稳定触发（完全无磁盘写）；1GiB 缓冲写+fsync 只是靠桌面 (~1.5GB) + 1GiB 脏页制造压力。直接对块设备 `/dev/mmcblk1p43/44` 做 1GiB 缓冲写+fsync 不卡；`swapoff -a` 后仍卡（排除 zram）；禁用深度 cpuidle（仅 WFI）仍卡；`THP=never`+`compaction_proactiveness=0` 仍卡；GPU `power/control=on` + devfreq performance 仍卡。
+- **msm/桌面相关**：`modprobe.d` 临时 `blacklist msm`（无 GPU/DPU）后，tmpfs 填 3000MB 用 8s 完成、3 次 1GiB dd+fsync 全过；桌面（Hyprland+quickshell）运行时填 tmpfs 到 2000→2500MB 稳定复现卡死；干净停掉桌面后填 3000MB 两次通过。即需要「活动桌面/msm GPU/DRM + 内存压力」。
+- 与社区 issue `sdm660-mainline/linux#96`（Kernel deadlock/hang/stall，自 2025-06 未解）现象一致：RCU stall + 某 CPU 不响应 NMI + 其他 CPU 卡在 smp_call_function，社区也怀疑 GPU/DRM（GPU fault、DRM 节点权限等线索）。
+- 排查中产生的临时文件已清理；p43(system)/p44(cache) 分区被原始写测试覆盖（主线未使用）。
+
+### 7.4 下一步候选
+1. 在 7.4 源码上做 CPU 冻结点的定向实验：`iommu.strict=0` / `cgroup_disable=memory`（cmdline，可在系统内重签 p10 + dd 刷写，无需 EDL）；STMMU/GPU 相关。
+2. 尝试 7.2.15 / 7.3.y 分支对照（社区报 7.2.15 较稳），需移植 osborn DTS。
+3. 在 msm/a5xx/SMMU 路径上找上游 7.5 修复（mainline 2026-11/12 有 fbdev/GPU/arm-smmu-qcom identity domain 等改动）。
+
