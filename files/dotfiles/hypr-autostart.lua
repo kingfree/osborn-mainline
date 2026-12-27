@@ -14,8 +14,8 @@ o.launch_on_start("sh -c 'exec /usr/local/bin/omarchy-osk --hidden'")
 -- clients such as foot); GTK/Qt apps use GTK_IM_MODULE/QT_IM_MODULE=fcitx5.
 o.launch_on_start("fcitx5 -d")
 
--- Touch tap feedback: click-through ripple overlay. Its Process child runs
--- osborn-touchd --stream, which reads the touchscreen evdev and prints "X Y"
--- logical coordinates mapped with the current output rotation/scale.
--- See files/omarchy/touch-feedback/ and docs/15-omarchy-osk.md.
-o.launch_on_start("sh -c 'exec quickshell -n -p /home/osborn/.local/share/osborn-touch/shell.qml'")
+-- Touch tap feedback: native click-through ripple overlay (Rust, wayland-client +
+-- wl_shm + wlr-layer-shell). Reads touchscreen evdev directly and maps with the
+-- current output rotation/scale; replaces the quickshell overlay + osborn-touchd.
+-- See files/omarchy/touch-feedback/ripple/ and docs/15-omarchy-osk.md.
+o.launch_on_start("/usr/local/bin/osborn-ripple")

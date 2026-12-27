@@ -33,6 +33,7 @@
 - 自启：`autostart.lua` 增加一行 `quickshell -n -p /home/osborn/.local/share/osborn-touch/shell.qml`（daemon 由 overlay 的子进程启动，不需要单独自启）。
 - 颜色跟随主题：overlay 读取 `~/.local/state/omarchy/current/theme/colors.toml` 的 `accent`（没有则 `blue`），并在主题切换后每 2.5s reload 该文件，切主题后涟漪颜色自动变化。
 - 验证：竖屏 2x tap 原始 (270,540) → 映射逻辑 (135,270) → 截图涟漪圆心正好落在物理 (270,540)（`ripple5.png`）；真正用手指点状态栏也能看到涟漪（`ripple4.png`）；横竖屏坐标公式与 `input:touchdevice:transform=(4-t)%4` 一致（见 docs/14 的四方向验证）。
+- **2026-12-27：已换成原生 Rust 客户端（省 ~140 MB）**。原来的独立 Quickshell overlay 单进程 PSS 144 MB（只为画一个圆环却背了整个 Qt/QML/Mesa 运行时），加上 Python `osborn-touchd` 11 MB。现改用 `files/omarchy/touch-feedback/ripple/`（`osborn-ripple`）：`wayland-client` + `wl_shm` + `wlr-layer-shell`，直接读 evdev、`hyprctl monitors -j` 解析顶层对象取 focused monitor 的 width/height/scale/transform（含嵌套对象），同样的圆环（scale 0.45→1.6、opacity 0.95→0、420 ms OutCubic）+ 中心圆点（0.85→0、280 ms）动画，颜色仍每 2.5s 读主题 `colors.toml` 的 `accent`；只绘制/排放脏矩形，PSS 约 1–10 MB。`autostart.lua` 改为 `o.launch_on_start("/usr/local/bin/osborn-ripple")`；旧 `shell.qml` / `osborn-touchd` 保留可回退。已用 uinput 测试触摸验证：原始 (800,1600) → 日志 `tap logical 400,800` → 差分截图圆环/圆点圆心正好在物理 (800,1600)。详见 `docs/16-desktop-memory-slimming.md`。
 
 ## 3. 为什么改成 1x 后触摸不响应（已修）
 
